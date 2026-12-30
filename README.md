@@ -16,12 +16,27 @@ API、Wire 依赖注入、OpenAPI 生成，以及一个小型 CRUD 示例。
   的完整文档位于 [docs/packages/](docs/packages/)。
 - [配置与运行时参考](docs/configuration.md)：全部配置项、环境变量、默认值、
   启动校验、中间件顺序、运行时端点与部署约定。
+- [wsx WebSocket 集成](docs/wsx.md)：依赖与版本说明、架构与停机、全部 `ws`
+  配置、AUTH 认证流程、示例回调、测试、可运行示例与常见问题。
+- [wsx 回显示例](example/README.md)：无需数据库的 `echo-server`/`echo-client` 运行说明与预期输出。
 - [数据层 ORM 选型](docs/database-orm.md)：Ent/GORM/XORM 的维护性、性能与迁移边界。
 - [项目设计审查报告](docs/design-review.md)：架构、传输/API、数据、安全、可靠性、
   可观测性、配置部署、测试、扩展工具与长期维护性的设计问题与改进优先级。
 - [缺失能力与依赖清单](docs/gap-analysis.md)：能力补齐状态与 DB 集成注意事项。
 - [变更日志](CHANGELOG.md)：版本变更记录。
 - [仓库规范](AGENTS.md)：分层约定、代码生成规则和贡献规范。
+
+## 快速开始
+
+```bash
+make init    # 安装 wire / buf / mockgen 等生成工具
+make all     # 重新生成 API、配置、Wire 与 mock
+make test    # 竞态检测 + 覆盖率门禁
+go run ./example/echo-server   # 无需数据库的 wsx 回显示例（另开终端运行 echo-client）
+```
+
+主模板服务依赖 PostgreSQL，启动方式见[本地运行](#本地运行)；完整命令见
+[开发命令](#开发命令)；回显示例见[示例](#示例)。
 
 ## 创建新项目
 
@@ -56,6 +71,7 @@ go test ./...
   以及带构建标签的 HTTP/gRPC 集成测试。
 - 服务端流和双向流示例。
 - wsx WebSocket 服务接入：Kratos HTTP 路由升级（`/ws`）、AUTH 校验、二进制/文本回显示例、生命周期与停机接入。
+- 可运行的 wsx 回显示例（`example/echo-server`、`example/echo-client`），无需数据库即可本地联调。
 - 统一错误封装（`internal/pkg/errs`），以及全局错误归一化中间件。
 - 结构化日志封装（`internal/pkg/logger`），支持级别/格式配置和请求日志。
 - 有界 goroutine 池封装（`internal/pkg/pool`），基于 `ants`。
@@ -172,10 +188,12 @@ go test ./...
 
 ```text
 api/                  Protobuf API 及生成的绑定代码
-cmd/                  应用入口（server）
+cmd/kratos-wsx-layout/ 应用入口、Wire 注入器、provider 与 main.go
+cmd/openapi-envelope/ `make api` 生成统一响应 schema 的工具
 configs/              共享 config.yaml 及 config.dev/test/prod.yaml 覆盖文件
 deploy/k8s/           K8s StatefulSet/Service/Headless Service/ConfigMap 与 kustomization
-docs/                 包使用文档
+docs/                 包使用文档与设计文档（含 wsx WebSocket 集成文档）
+example/              可运行的 wsx 回显示例（echo-server、echo-client）
 internal/server/      HTTP 与 gRPC 服务构建、wsx WebSocket 装配、文档与内嵌 OpenAPI
 internal/service/     面向传输层的服务方法
 internal/biz/         用例、实体、错误、仓库接口与生成的 mock
@@ -249,19 +267,22 @@ make all
 构建：
 
 ```bash
-make build
+make build          # 构建全部到 bin/
+make build-server   # 仅构建 cmd/kratos-wsx-layout
 ```
 
-测试（竞态检测 + 覆盖率门禁，默认排除生成代码后要求 = 100%）：
+测试（竞态检测 + 覆盖率门禁，覆盖率过滤排除生成代码、`api/`、`cmd/`、
+`example/` 与 mock，默认要求 = 100%）：
 
 ```bash
 make test
 go test ./...
 ```
 
-集成测试（内存 SQLite，真实 HTTP/gRPC 服务）：
+集成测试（内存 SQLite，真实 HTTP/gRPC 与 wsx 端到端）：
 
 ```bash
+make test-integration
 go test -tags=integration ./test/integration/...
 ```
 
@@ -276,6 +297,10 @@ make test-containers
 ```bash
 make lint          # buf lint + go vet
 make lint-openapi  # 校验内嵌 OpenAPI 契约
+make lint-deploy   # 校验部署清单与 ConfigMap 一致性
+make check-configmap                    # 校验 ConfigMap 与 configs/ 生产配置一致
+make check-k8s                          # 校验 K8s 清单结构
+make check-single-config FILE=configs/config.yaml  # 校验单文件 -conf 配置
 make mocks         # go generate ./internal/biz/...（mockgen）
 ```
 
@@ -343,6 +368,8 @@ DATABASE_SOURCE='postgres://user:password@db:5432/test?sslmode=disable' \
 - `GET /metrics`：Prometheus 指标（`metrics.enabled`）。
 - `GET /docs`、`GET /openapi.yaml`：Swagger UI 与内嵌 OpenAPI 契约。
 - `GET /debug/pprof/`：`server.pprof=true` 时启用。
+- `GET /ws`：wsx WebSocket 升级入口（`ws.enabled=true`，路径由 `ws.path` 配置）；
+  仅经过 HTTP filter 链，认证在升级后由 wsx AUTH 帧完成。
 
 配置占位符使用 `${KEY:default}`，按“配置键 → 进程环境变量 → 默认值”解析。
 生产环境的 JWT/OAuth2/数据库凭据等敏感值应通过环境变量或 Secret 注入；当
@@ -351,6 +378,32 @@ DATABASE_SOURCE='postgres://user:password@db:5432/test?sslmode=disable' \
 （`registry.dns_name`，适用于 K8s Headless Service）；客户端通过
 `internal/pkg/client` 统一接入超时、重试、熔断和 trace/metadata 透传。
 
+## 示例
+
+`example/` 提供两个无需数据库的最小 wsx 回显示例（说明见
+[example/README.md](example/README.md)）：
+
+```bash
+# 终端 1：Kratos HTTP 回显服务，默认 127.0.0.1:18080，路径 /ws
+go run ./example/echo-server
+
+# 终端 2：发送 AUTH、二进制消息与 echo 文本事件并等待回显
+go run ./example/echo-client
+```
+
+预期输出：
+
+```text
+binary echo: type=100 payload="{\"hello\":\"wsx\"}"
+event echo:  event=echo payload=hello-text
+```
+
+`echo-client` 也兼容主模板服务，dev 环境默认 HTTP `:8000`、路径 `/ws`：
+
+```bash
+go run ./example/echo-client -url ws://127.0.0.1:8000/ws -token demo-token
+```
+
 ## WebSocket（wsx）
 
 模板通过 `github.com/jiaqinglv/wsx` 提供 WebSocket 服务能力：
@@ -358,19 +411,28 @@ DATABASE_SOURCE='postgres://user:password@db:5432/test?sslmode=disable' \
 - 依赖在 `go.mod` 中以伪版本固定到 wsx v2.2.0 对应提交（wsx 模块路径未带
   `/v2`，Go 模块校验不接受直接引用 v2 tag；wsx 发布合规版本后可改为正式版本）。
 - `internal/server/ws.go` 将 `ws.Server` 适配为 Kratos `transport.Server`，并通过
-  `wsx/adapters/kratos` 将升级入口注册到 Kratos HTTP 的 `ws.path`（默认 `/ws`）。
-  对外监听与 TLS 由 Kratos HTTP 承担；`ws.addr` 仅绑定内部回环端口。
+  `wsx/adapters/kratos` 经 `srv.Handle` 将升级入口注册到 Kratos HTTP 的 `ws.path`
+  （默认 `/ws`）。该路由只经过 HTTP filter 链，不经过 Kratos 一元 service
+  middleware（Bearer 鉴权、限流、幂等、超时、追踪/慢日志与统一响应信封）。
+  对外监听由 Kratos HTTP 承担；仓库内未配置 TLS，生产 TLS 需在 Ingress/网关
+  终止。`ws.addr` 是 wsx 内部回环监听地址（默认 `127.0.0.1:0`，主机必须为
+  `localhost`/回环 IP；wsx 会在该地址绑定完整 HTTP handler，严禁对外暴露）。
 - 认证复用 `auth.Verifier`：客户端发送 wsx AUTH 帧中的 token，按现有 JWT/Session/
-  OAuth2 校验器验证；本地 `dev`/`test` 默认 `ws.default_accept_auth: true` 方便
-  联调，生产默认拒绝并要求 token。
+  OAuth2 校验器验证，成功后用 `Principal.Subject` 设置 wsx 客户端名；连接存活
+  期间不会重新校验令牌过期/撤销。本地 `dev`/`test` 默认 `ws.default_accept_auth:
+  true` 方便联调，生产默认拒绝并要求 token；`auth.enabled=true` 时必须为 `false`
+  （启动校验拒绝该组合，`NewWSServer` 在 auth 启用时也会忽略该值）。
 - 示例回调 `echoWSBinary` / `echoWSText` 位于 `internal/server/ws.go`，实际项目
   可替换为业务 handler（空间广播、消息路由等）。
-- 停机时 `ShutdownStreams` 取消长连接并拒绝新的升级请求，`WSServer.Stop` 关闭
-  wsx 客户端连接。
+- 停机时 `ShutdownStreams` 使新的 `/ws` 请求/升级返回 503；已建立的 wsx 连接
+  由 `WSServer.Stop`/`ws.Server.Stop` 关闭（`streamLifecycleFilter` 只覆盖升级
+  请求处理器生命周期）。
 
-配置项见 [`docs/configuration.md`](docs/configuration.md) 的 `ws` 小节，连接示例可参考
-`internal/server/ws_test.go` 中使用 `github.com/jiaqinglv/wsx/connect` 的写法，以及
-wsx 仓库的 `docs/kratos_integration.md`。
+完整架构、配置、认证流程、示例与常见问题见
+[wsx WebSocket 集成](docs/wsx.md)；配置项另见
+[`docs/configuration.md`](docs/configuration.md) 的 `ws` 小节，单元测试见
+`internal/server/ws_test.go` 与 `internal/server/ws_edge_test.go`，端到端测试见
+`test/integration/ws_test.go`。
 
 ## 本地编排与部署
 

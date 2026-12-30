@@ -26,7 +26,7 @@
 - 续租间隔为 `ttl / 3`；若计算结果 `<= 0`（例如纳秒级 TTL），间隔退化为
   `time.Nanosecond`，避免定时器异常。
 - 配置位于 `lock.kind`（`memory`/`redis`）与 `lock.ttl`（默认 `30s`），
-  `cmd/server` 通过 `conf.Lock` 与 `newLocker` 选择实现并注入
+  `cmd/kratos-wsx-layout` 通过 `conf.Lock` 与 `newLocker` 选择实现并注入
   `SchedulerOptions`/`JobOptions`；锁 key 前缀等细节由实现固定。
 
 ### 错误值

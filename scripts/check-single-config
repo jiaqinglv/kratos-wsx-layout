@@ -30,6 +30,7 @@ REQUIRED_SECTIONS = (
     "cron",
     "jobs",
     "server",
+    "ws",
     "data",
 )
 SECRET_KEYS = (
@@ -106,6 +107,11 @@ def main(argv: list[str]) -> int:
         errors.append("idempotency.enabled must resolve to true")
     if not isinstance(get_path(data, "security.cors"), dict):
         errors.append("security.cors must be present")
+    if resolve_bool(get_path(data, "ws.enabled")) is True:
+        if resolve_bool(get_path(data, "ws.default_accept_auth")) is True:
+            errors.append("ws.default_accept_auth must resolve to false")
+        if resolve_bool(get_path(data, "ws.allow_all_origins")) is True:
+            errors.append("ws.allow_all_origins must resolve to false")
 
     for required in ("server.http.addr", "server.grpc.addr", "data.database.driver"):
         value = get_path(data, required)

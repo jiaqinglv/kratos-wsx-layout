@@ -31,7 +31,7 @@ flag -env / APP_ENV
   -> 仅 Watch("log.level") 做运行期热更新
 ```
 
-设计意图（对应实现见 `cmd/server/main.go:70-98,137-144`、`internal/pkg/configx/configx.go:70-103`、`internal/pkg/configx/resolver.go:121-140`、`internal/pkg/configx/env.go:253-311`）：
+设计意图（对应实现见 `cmd/kratos-wsx-layout/main.go:70-98,137-144`、`internal/pkg/configx/configx.go:70-103`、`internal/pkg/configx/resolver.go:121-140`、`internal/pkg/configx/env.go:253-311`）：
 
 - 用目录模式提供“共享默认值 + 环境覆盖”，环境集合可扩展，额外配置源可接在本地文件之后。
 - 占位符 `${KEY:default}` 用于在 YAML 中显式声明外部输入，并在缺失且无默认值时快速失败；敏感值不写入配置文本。
@@ -47,7 +47,7 @@ flag -env / APP_ENV
 - **K8s**：`deploy/k8s` 提供 `kustomization.yaml`、ConfigMap、ClusterIP Service、Headless Service、PDB 与 `replicas: 2` 的 StatefulSet。StatefulSet 使用 Pod ordinal 标签注入唯一 `SNOWFLAKE_NODE`（`deploy/k8s/statefulset.yaml:75-80`），通过 `kratos-layout-secrets` 读取数据库 DSN 与 JWT 密钥（`:57-70`），新增 preferred podAntiAffinity、hostname 拓扑分散、30s 终止宽限期（`:26-44`）；PDB 为 `minAvailable: 1`（`deploy/k8s/pdb.yaml:1-11`）并已加入 kustomization（`deploy/k8s/kustomization.yaml:1-7`）。ConfigMap 仍包含完整 `config.yaml` 与精简 `config.prod.yaml` 两份嵌入 YAML（`deploy/k8s/configmap.yaml:6-199`），其头部已声明仅 `log.level` 热更新且一致性由 `make check-configmap` 在 CI 校验（`:7-10`）。数据库、Redis、Jaeger 仍不在清单内。
 - **CI**：`.github/workflows/go.yml` 在 push/PR 到 `main` 时执行 `make all` 后的工作区漂移检查、buf/go vet/OpenAPI/golangci-lint、构建、`make test`（race + 100% 过滤后覆盖率）、SQLite 集成测试及 testcontainers 测试；新增 `make check-configmap`（`:55-56`）、`make check-k8s` + `kubectl kustomize deploy/k8s`（`:58-61`）与 `docker compose config -q`（`:63-64`）。
 - **离线检查脚本**：`scripts/check-configmap`（261 行）比对合并后的 `configs/config.yaml` + `config.prod.yaml` 与 ConfigMap 的逐叶值、安全值清单、敏感占位符与 `jobs.lock_ttl > jobs.timeout`；`scripts/check-k8s`（167 行）检查 kustomization 引用、单 StatefulSet、安全上下文、PDB、反亲和/拓扑分散、探针与 ConfigMap 双文件；`scripts/check-single-config`（139 行）静态检查单文件配置的关键分区与布尔开关。对应 Makefile 目标见 `Makefile:69-94`（`check-configmap`、`check-k8s`、`lint-deploy`、`check-single-config`），其中 `lint-deploy` 与 `check-single-config` 未接入 CI。
-- **预留配置**：`internal/conf/conf.proto:43-44,324-350` 定义 `Bootstrap.s3` 与 `S3` 消息；`docs/configuration.md:206-213` 说明其当前仅保留定义、未提供默认值、未校验、未装配。`configs/config*.yaml`、`deploy/k8s/configmap.yaml`、`internal/conf/validate.go`、`cmd/server/providers.go` 与检查脚本均无 S3 项。
+- **预留配置**：`internal/conf/conf.proto:43-44,324-350` 定义 `Bootstrap.s3` 与 `S3` 消息；`docs/configuration.md:206-213` 说明其当前仅保留定义、未提供默认值、未校验、未装配。`configs/config*.yaml`、`deploy/k8s/configmap.yaml`、`internal/conf/validate.go`、`cmd/kratos-wsx-layout/providers.go` 与检查脚本均无 S3 项。
 - **模板入口**：仓库根目录跟踪一个 0 字节 `.env`，README 说明其用于本地环境变量导出，并给出 docker compose 读取示例（`README.md:291-310`）。
 
 ### 2.3 已有设计保障
@@ -90,7 +90,7 @@ flag -env / APP_ENV
 ### CFG-01 单文件配置绕过共享默认值，缺省分区静默 fail-open
 
 - **状态**：部分修复。
-- **证据**：`-conf` 指向单文件时只加载该文件，不合并 `config.yaml`（`internal/pkg/configx/configx.go:85-87`；README:323-324 亦说明）；新增 `scripts/check-single-config` 要求 `auth`、`security`、`rate_limit`、`idempotency`、`cron`、`jobs`、`server`、`data` 顶层分区存在（`:25-34,89-95`），要求 `auth.enabled`（默认 fail-closed，可用 `--allow-disabled-auth` 豁免）、`rate_limit.enabled`、`idempotency.enabled` 为真（`:97-106`），要求 `security.cors` 存在（`:107-108`）、服务地址/数据库驱动非空（`:110-113`）、敏感字段使用占位符（`:35-41,115-123`），并由 `Makefile:90-94` 提供手动目标。但该脚本不被 `cmd/server/main.go`、CI 或 `configs_test.go` 调用；运行时 `conf.Validate` 仍在 `!GetEnabled()` 时提前返回（`internal/conf/validate.go:121-124,180-183,193-195,263-266,279-281`），CORS 只校验已存在配置的合法性（`:147-178`）；脚本也不检查 `security.cors.enabled`、`cron.enabled`、`jobs.leader_lock_enabled`、Snowflake 范围和 `KRATOS_*` 运行期覆盖（例如 `KRATOS_AUTH_ENABLED=false` 可绕过静态检查）。
+- **证据**：`-conf` 指向单文件时只加载该文件，不合并 `config.yaml`（`internal/pkg/configx/configx.go:85-87`；README:323-324 亦说明）；新增 `scripts/check-single-config` 要求 `auth`、`security`、`rate_limit`、`idempotency`、`cron`、`jobs`、`server`、`data` 顶层分区存在（`:25-34,89-95`），要求 `auth.enabled`（默认 fail-closed，可用 `--allow-disabled-auth` 豁免）、`rate_limit.enabled`、`idempotency.enabled` 为真（`:97-106`），要求 `security.cors` 存在（`:107-108`）、服务地址/数据库驱动非空（`:110-113`）、敏感字段使用占位符（`:35-41,115-123`），并由 `Makefile:90-94` 提供手动目标。但该脚本不被 `cmd/kratos-wsx-layout/main.go`、CI 或 `configs_test.go` 调用；运行时 `conf.Validate` 仍在 `!GetEnabled()` 时提前返回（`internal/conf/validate.go:121-124,180-183,193-195,263-266,279-281`），CORS 只校验已存在配置的合法性（`:147-178`）；脚本也不检查 `security.cors.enabled`、`cron.enabled`、`jobs.leader_lock_enabled`、Snowflake 范围和 `KRATOS_*` 运行期覆盖（例如 `KRATOS_AUTH_ENABLED=false` 可绕过静态检查）。
 - **影响**：用户未先执行检查脚本就直接以 `-conf <单文件>` 启动，或在启动时用 `KRATOS_*` 关闭鉴权/限流/幂等，仍会得到静默不安全状态；静态脚本通过也可能给运维“已 fail-closed”的假象。
 - **建议**：把 fail-closed 约束前置到配置加载/`conf.Validate`（区分“显式关闭”与“未配置”，单文件模式要求关键分区完整或显式声明不完整）；CI 增加单文件样例与 `KRATOS_*` 覆盖测试；将 `check-single-config` 接入发布检查并在文档中说明其不是运行时保障，同时补齐 CORS/Cron/锁/Snowflake 校验。
 
@@ -111,7 +111,7 @@ flag -env / APP_ENV
 ### CFG-04 两套环境变量覆盖机制语义不同，类型推断与热更新不一致
 
 - **状态**：未修复。
-- **证据**：占位符机制优先级是“同配置键 -> 进程环境变量 -> 默认值”，并且按默认值显式类型转换环境变量（`internal/pkg/configx/resolver.go:257-273,345-370`）；`KRATOS_*` 机制在 `cmd/server/main.go:81` 被包装到每个 source，最终 KV 追加在文件之后，`EnvSource` 通过 JSON 注入，并按键名启发式把数字/布尔/JSON 自动转成原生类型（`internal/pkg/configx/env.go:114-159,173-196,214-251,253-311`）。`envCompoundKeys` 是静态表（`env.go:16-69`），新增下划线字段需同步；环境变量变化没有独立 watch，只有基础 source 重载时重新 `Load` 一次环境变量（`env.go:296-311`）。新增 S3 字段中的 `access_key`、`secret_key`、`session_token`、`path_style`、`part_size` 未列入该表（`conf.proto:334-347`），未来使用 `KRATOS_S3_ACCESS_KEY` 会被拆成错误路径。
+- **证据**：占位符机制优先级是“同配置键 -> 进程环境变量 -> 默认值”，并且按默认值显式类型转换环境变量（`internal/pkg/configx/resolver.go:257-273,345-370`）；`KRATOS_*` 机制在 `cmd/kratos-wsx-layout/main.go:81` 被包装到每个 source，最终 KV 追加在文件之后，`EnvSource` 通过 JSON 注入，并按键名启发式把数字/布尔/JSON 自动转成原生类型（`internal/pkg/configx/env.go:114-159,173-196,214-251,253-311`）。`envCompoundKeys` 是静态表（`env.go:16-69`），新增下划线字段需同步；环境变量变化没有独立 watch，只有基础 source 重载时重新 `Load` 一次环境变量（`env.go:296-311`）。新增 S3 字段中的 `access_key`、`secret_key`、`session_token`、`path_style`、`part_size` 未列入该表（`conf.proto:334-347`），未来使用 `KRATOS_S3_ACCESS_KEY` 会被拆成错误路径。
 - **影响**：同名的密钥或工具若同时设置 `JWT_SECRET` 与 `KRATOS_AUTH_SECRET`，最终结果由 `KRATOS_*` 覆盖，但文档/告警不易解释；运维误写 `KRATOS_JWT_SECRET` 不会生效；字符串字段若通过 `KRATOS_*` 注入纯数字（如某个 client_id/issuer），会被转成 int64 后交给 protojson 解析字符串字段而失败；环境变量变更需重启，配置中心的额外 source 却可能被隐含地认为可热更新。
 - **建议**：明确“占位符用于字段级外部值、KRATOS 前缀用于紧急覆盖”的边界并在错误信息中提示；更理想的是只保留一套映射，或让 `KRATOS_*` 先转成字符串 JSON 再由 proto 类型解码，避免字段类型猜测；为 string 字段提供显式字符串 JSON（加引号）约定并补测试；新增配置字段时同步 `envCompoundKeys` 并加校验测试；把环境变量变更写入重启语义，不要暗示热更新。
 
@@ -136,7 +136,7 @@ flag -env / APP_ENV
 ### CFG-07 多副本 K8s 拓扑与进程内 Session/幂等/限流/缓存冲突
 
 - **状态**：未修复。
-- **证据**：`SessionManager` 是进程内映射（`internal/pkg/auth/session.go:21-46` 明确注释“生产环境可替换为 Redis 等共享存储”）；`idempotency.Store` 同样是进程内实现（`internal/pkg/idempotency/idempotency.go:35-51`），`cmd/server/providers.go:148-151` 仅保证 HTTP/gRPC 进程内共享单例；限流器与内存 cache 也按进程实例化；`configs/config.prod.yaml:27-31` 只把 `lock.kind` 设为 redis 并启用 Redis，未切换 `cache.kind`/会话/幂等存储；`deploy/k8s/statefulset.yaml:9` 固定 `replicas: 2`，Service 为普通 ClusterIP（`deploy/k8s/service.yaml:1-14`），HTTP 流量会被随机分发到两个 Pod；`configmap.yaml:143-150` 也保持 `cache.kind: memory` 与 `lock.kind: redis`，且 `scripts/check-configmap:50` 明确把 `cache.kind: memory` 列为必须保持的“安全值”。`readyz` 探针检查已启用的 Redis（`cmd/server/providers.go:134-146`、`internal/server/http.go:130-131`），Redis 故障会让所有 Pod 同时 NotReady；生产基线仍保留 `security.cors.allowed_origins: ["*"]`（`configs/config.yaml:128-130`、`configmap.yaml:91-93`）。
+- **证据**：`SessionManager` 是进程内映射（`internal/pkg/auth/session.go:21-46` 明确注释“生产环境可替换为 Redis 等共享存储”）；`idempotency.Store` 同样是进程内实现（`internal/pkg/idempotency/idempotency.go:35-51`），`cmd/kratos-wsx-layout/providers.go:148-151` 仅保证 HTTP/gRPC 进程内共享单例；限流器与内存 cache 也按进程实例化；`configs/config.prod.yaml:27-31` 只把 `lock.kind` 设为 redis 并启用 Redis，未切换 `cache.kind`/会话/幂等存储；`deploy/k8s/statefulset.yaml:9` 固定 `replicas: 2`，Service 为普通 ClusterIP（`deploy/k8s/service.yaml:1-14`），HTTP 流量会被随机分发到两个 Pod；`configmap.yaml:143-150` 也保持 `cache.kind: memory` 与 `lock.kind: redis`，且 `scripts/check-configmap:50` 明确把 `cache.kind: memory` 列为必须保持的“安全值”。`readyz` 探针检查已启用的 Redis（`cmd/kratos-wsx-layout/providers.go:134-146`、`internal/server/http.go:130-131`），Redis 故障会让所有 Pod 同时 NotReady；生产基线仍保留 `security.cors.allowed_origins: ["*"]`（`configs/config.yaml:128-130`、`configmap.yaml:91-93`）。
 - **影响**：Session Token 在 Pod A 创建后在 Pod B 校验失败，用户表现为间歇 401；带 `Idempotency-Key` 的写请求落到不同 Pod 时可能重复执行（仅同 Pod 去重）；限流阈值实际变成“每 Pod 一份”，多副本扩容绕过限流；Redis 仅因 Cron 分布式锁被启用，却成为整站就绪的单点，Redis 抖动导致 Service 无可用 Endpoint；生产 CORS 全开放不符合最小暴露原则。
 - **建议**：在模板中明确“多副本模式”与“单副本模式”：多副本时必须将会话、幂等、限流、缓存迁移到共享存储（或关闭 Session/不承诺跨副本幂等并在文档标注），单副本则不必把这些组件标为已支持 HA；将 Redis 就绪拆分为可配置的依赖策略（例如 `readyz` 只强制 DB，Redis 探针作为降级观测/或明确无法提供跨副本锁时是否继续服务）；生产默认 `allowed_origins` 改为空或显式占位符，由部署注入；`check-configmap` 不应无条件把 `cache.kind: memory` 固定为安全值。
 
@@ -178,7 +178,7 @@ flag -env / APP_ENV
 ### DEP-03 Compose 本地环境存在弱口令、数据不持久、停机超时与初始化缺口
 
 - **状态**：未修复。
-- **证据**：`docker-compose.yaml:5,39` 提交固定 `POSTGRES_PASSWORD: postgres` 与含该口令的 DSN；`:7-8,16-17` 将 PostgreSQL/Redis 端口映射到宿主所有地址；`:2-24` 未给 PostgreSQL 配置 named volume；`:35-54` 未设置 `stop_grace_period`，而应用 `stopTimeout = 15s`（`cmd/server/main.go:25`），Compose 默认 10s 后会发送 SIGKILL；`:53-54` 仅等 Jaeger `service_started`；`:47` 挂载配置但 Compose 不执行数据库 DDL，而模板明确无自动迁移（`docs/configuration.md:203-204`），首次打开业务接口会因缺表失败；`:37-42` 环境变量硬编码，未消费 `.env`。CI 新增 `docker compose config -q`（`.github/workflows/go.yml:63-64`）只校验 Compose 文件语法，不改变上述运行时缺口。
+- **证据**：`docker-compose.yaml:5,39` 提交固定 `POSTGRES_PASSWORD: postgres` 与含该口令的 DSN；`:7-8,16-17` 将 PostgreSQL/Redis 端口映射到宿主所有地址；`:2-24` 未给 PostgreSQL 配置 named volume；`:35-54` 未设置 `stop_grace_period`，而应用 `stopTimeout = 15s`（`cmd/kratos-wsx-layout/main.go:25`），Compose 默认 10s 后会发送 SIGKILL；`:53-54` 仅等 Jaeger `service_started`；`:47` 挂载配置但 Compose 不执行数据库 DDL，而模板明确无自动迁移（`docs/configuration.md:203-204`），首次打开业务接口会因缺表失败；`:37-42` 环境变量硬编码，未消费 `.env`。CI 新增 `docker compose config -q`（`.github/workflows/go.yml:63-64`）只校验 Compose 文件语法，不改变上述运行时缺口。
 - **影响**：本地模板“一键启动”后 `/readyz` 可能通过（数据库可连）但业务 API 因缺表失败；停止容器时在途请求/长连接可能被 SIGKILL 截断；开发数据重启即丢；在共享网络的主机上弱口令数据库/Redis 暴露到 0.0.0.0；硬编码凭据给生产复制提供坏范例。
 - **建议**：为本地数据卷添加 named volume；提供可选的初始化 SQL 示例或明确说明手工执行 DDL 的步骤；绑定端口到 `127.0.0.1`；PostgreSQL 口令改为 `${POSTGRES_PASSWORD:-postgres}` 或仅本地默认并添加注释；增加 `stop_grace_period: 20s`、Jaeger healthcheck、应用 readiness 健康检查；compose 使用 `env_file` 或变量插值，真正接通 `.env.example`。
 
@@ -192,14 +192,14 @@ flag -env / APP_ENV
 ### DEP-05 探针分工与 Snowflake ordinal 注入存在兼容性和可用性风险
 
 - **状态**：未修复。
-- **证据**：`deploy/k8s/statefulset.yaml:85-100` 只有 liveness/readiness，没有 startupProbe；liveness 使用 `/healthz`，实现恒返回 200（`internal/pkg/health/health.go:183-189`）；readiness `/readyz` 探测 DB 与已启用的 Redis（`cmd/server/providers.go:134-146`），Redis 故障使所有副本 NotReady；readiness `timeoutSeconds: 5`（`statefulset.yaml:98-100`）已覆盖 `health.Checker` 2s 探针超时并写入文档（`docs/configuration.md:261-262`）。`:75-80` 通过 Downward API 读取 `metadata.labels['apps.kubernetes.io/pod-index']`，依赖 K8s 1.28+ 标签且最多 1024 副本；若标签缺失，env 值为空字符串，结合 CFG-05 的 `${SNOWFLAKE_NODE:0}` 解析会在启动时报 int 转换错误，而不是给出“pod-index 标签缺失”的明确错误。`internal/data/data.go:177-187` 启动时数据库/Redis Ping 仍只有 2s 且失败仅告警，随后服务仍会监听端口；K8s 依赖 readiness 拒绝流量，Compose/Docker 则使用 `/healthz` 会显示 healthy。`scripts/check-k8s:140-141` 只要求 liveness/readiness，不要求 startupProbe。
+- **证据**：`deploy/k8s/statefulset.yaml:85-100` 只有 liveness/readiness，没有 startupProbe；liveness 使用 `/healthz`，实现恒返回 200（`internal/pkg/health/health.go:183-189`）；readiness `/readyz` 探测 DB 与已启用的 Redis（`cmd/kratos-wsx-layout/providers.go:134-146`），Redis 故障使所有副本 NotReady；readiness `timeoutSeconds: 5`（`statefulset.yaml:98-100`）已覆盖 `health.Checker` 2s 探针超时并写入文档（`docs/configuration.md:261-262`）。`:75-80` 通过 Downward API 读取 `metadata.labels['apps.kubernetes.io/pod-index']`，依赖 K8s 1.28+ 标签且最多 1024 副本；若标签缺失，env 值为空字符串，结合 CFG-05 的 `${SNOWFLAKE_NODE:0}` 解析会在启动时报 int 转换错误，而不是给出“pod-index 标签缺失”的明确错误。`internal/data/data.go:177-187` 启动时数据库/Redis Ping 仍只有 2s 且失败仅告警，随后服务仍会监听端口；K8s 依赖 readiness 拒绝流量，Compose/Docker 则使用 `/healthz` 会显示 healthy。`scripts/check-k8s:140-141` 只要求 liveness/readiness，不要求 startupProbe。
 - **影响**：旧集群或自定义工作负载使用该清单时启动失败原因隐晦；没有 startupProbe 时，若未来初始化逻辑变重或镜像拉取/启动较慢，liveness/readiness 可能提前失败并触发重启；readiness 与 Redis 强耦合导致 Redis 维护引发全量摘流；liveness 恒 200 使卡死/依赖不可用的自动恢复能力有限；Docker/Compose 健康状态与 K8s 语义不一致。
 - **建议**：为 StatefulSet 添加 `startupProbe`（或明确说明启动快速、无需）并显式设置失败阈值/周期；决定 Redis 是否为硬依赖：仅 Cron 锁使用时应考虑降级策略或独立就绪检查；对 `SNOWFLAKE_NODE` 在注入处做显式校验/错误提示，或在 K8s 版本不满足时使用 initContainer/启动脚本生成 node；补充副本上限与跨集群共享数据库的 Snowflake 冲突约束；统一 Docker/Compose 与 K8s 的健康检查端点语义。
 
 ### DEP-06 配置/秘密变更缺少自动滚动，生效边界已补充说明
 
 - **状态**：部分修复。
-- **证据**：`cmd/server/main.go:137-144` 仅对 `log.level` 注册了 `config.Watch`；其他配置项在启动时通过 Wire 注入，运行期不会重新读取；`deploy/k8s/configmap.yaml:7-10` 新增注释“修改后需重启/滚动 StatefulSet（仅 log.level 支持运行期热更新）”，`docs/configuration.md:254-256` 也说明 ConfigMap 更新通过 Pod 滚动重启生效；但 `deploy/k8s/statefulset.yaml:14-18` 的 Pod 模板仍没有 ConfigMap/Secret 的 checksum annotation 或其他 reloader 机制，`configmap.yaml` 更新后不会自动滚动 StatefulSet；Secret 同样需要通过重启 Pod 才能被 `secretKeyRef` 重新读取；`scripts/check-configmap` 只校验内容一致性，不涉及滚动。
+- **证据**：`cmd/kratos-wsx-layout/main.go:137-144` 仅对 `log.level` 注册了 `config.Watch`；其他配置项在启动时通过 Wire 注入，运行期不会重新读取；`deploy/k8s/configmap.yaml:7-10` 新增注释“修改后需重启/滚动 StatefulSet（仅 log.level 支持运行期热更新）”，`docs/configuration.md:254-256` 也说明 ConfigMap 更新通过 Pod 滚动重启生效；但 `deploy/k8s/statefulset.yaml:14-18` 的 Pod 模板仍没有 ConfigMap/Secret 的 checksum annotation 或其他 reloader 机制，`configmap.yaml` 更新后不会自动滚动 StatefulSet；Secret 同样需要通过重启 Pod 才能被 `secretKeyRef` 重新读取；`scripts/check-configmap` 只校验内容一致性，不涉及滚动。
 - **影响**：运维更新 ConfigMap 后，Kubelet 会异步更新挂载文件，但除 `log.level` 外的变更不会生效，且 Pod 不会自动重建；若 `log.level` 变化被 Kratos file watcher 捕获，其他配置与 Pod 内运行状态出现“部分热更新、部分旧值”的不一致；Secret 轮转若未重启 Pod，旧凭据继续使用；生效边界虽已文档化，但缺少操作自动化，仍容易误以为配置已生效。
 - **建议**：在 StatefulSet Pod 模板中加入 ConfigMap/Secret 的 `checksum/config` 注解（或用 Flux/Argo/Reloader 在变更时触发滚动），并在发布流程中明确“修改 ConfigMap/Secret 必须滚动”；继续在部署文档与 ConfigMap 注释中列出生效边界；考虑将可变运行配置与启动期配置分离。
 
@@ -276,8 +276,8 @@ flag -env / APP_ENV
 - `internal/conf/validate.go`
 - `internal/conf/database.go`
 - `internal/conf/configs_test.go`
-- `cmd/server/main.go`
-- `cmd/server/providers.go`
+- `cmd/kratos-wsx-layout/main.go`
+- `cmd/kratos-wsx-layout/providers.go`
 - `internal/data/data.go`
 - `internal/pkg/health/health.go`
 - `internal/pkg/auth/session.go`

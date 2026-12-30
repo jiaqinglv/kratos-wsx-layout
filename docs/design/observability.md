@@ -2,7 +2,7 @@
 
 - 审查基线：`965c738`（2026-12-20）；工作树包含后续未提交修复批次，状态与行号按当前工作区核对
 - 审查对象：`仓库根`
-- 审查范围：`internal/pkg/logger`、`internal/pkg/tracing`、`internal/pkg/metrics`、`internal/pkg/health`、`internal/pkg/consts`、`internal/pkg/security`（Request-ID/ClientIP/metadata）、`internal/pkg/errs`、`internal/pkg/response`、`internal/pkg/i18n`、`internal/pkg/file`、`internal/pkg/redirect`、`internal/pkg/storage`（`LocalStore`/`S3Store`）、`internal/server` 的 HTTP/gRPC 装配与中间件、`internal/job`、`internal/pkg/mq`、`cmd/server` 生命周期、`configs/` 与 `deploy/k8s/` 中的观测配置。
+- 审查范围：`internal/pkg/logger`、`internal/pkg/tracing`、`internal/pkg/metrics`、`internal/pkg/health`、`internal/pkg/consts`、`internal/pkg/security`（Request-ID/ClientIP/metadata）、`internal/pkg/errs`、`internal/pkg/response`、`internal/pkg/i18n`、`internal/pkg/file`、`internal/pkg/redirect`、`internal/pkg/storage`（`LocalStore`/`S3Store`）、`internal/server` 的 HTTP/gRPC 装配与中间件、`internal/job`、`internal/pkg/mq`、`cmd/kratos-wsx-layout` 生命周期、`configs/` 与 `deploy/k8s/` 中的观测配置。
 - 审查方法：静态阅读代码、配置、测试与 Wire 装配，核对中间件/过滤器顺序、调用链、错误路径与资源清理顺序；不修改代码或其他文档，不执行压测或漏洞利用。
 - 问题状态：**已修复**（给出当前实现与测试证据）、**部分修复**（列出已修复点与仍存在缺口）、**未修复**。历史问题保留原 ID，新发现的问题按 `OBS-15` 起顺延编号。
 - 严重度定义：**高** = 在默认/典型部署下会导致观测链路明显失真、可用性风险或敏感信息泄露；**中** = 在特定配置、错误路径、长连接或多副本场景触发，或属于关键能力缺口；**低** = 加固项、可维护性或一致性风险。
@@ -292,7 +292,7 @@ Kratos unary middleware:
 
 **状态**：未修复
 
-- **证据**：`cmd/server/main.go:40,130-135` 日志通过 `service.id`（os.Hostname）、 `service.name`、`service.version`、`service.env` 标识实例；而 `internal/pkg/tracing/tracing.go:58-64` 与 `internal/pkg/metrics/metrics.go:56-63` 的 resource 只有 `service.name`/`service.version`，没有 `service.instance.id`、 环境或 K8s Pod 属性；`deploy/k8s/statefulset.yaml:9` 以 `replicas: 2` 部署， Pod 身份由 `metadata.labels['apps.kubernetes.io/pod-index']` 提供但只注入 `SNOWFLAKE_NODE`（`:75-80`），未进入观测 resource。配置默认 `prod` tracing `sample_ratio: 0.1`（`configs/config.prod.yaml:10-15`），且无 tail sampling/ exemplar 配置；MQ 只透传 traceparent，不传播 request_id。
+- **证据**：`cmd/kratos-wsx-layout/main.go:40,130-135` 日志通过 `service.id`（os.Hostname）、 `service.name`、`service.version`、`service.env` 标识实例；而 `internal/pkg/tracing/tracing.go:58-64` 与 `internal/pkg/metrics/metrics.go:56-63` 的 resource 只有 `service.name`/`service.version`，没有 `service.instance.id`、 环境或 K8s Pod 属性；`deploy/k8s/statefulset.yaml:9` 以 `replicas: 2` 部署， Pod 身份由 `metadata.labels['apps.kubernetes.io/pod-index']` 提供但只注入 `SNOWFLAKE_NODE`（`:75-80`），未进入观测 resource。配置默认 `prod` tracing `sample_ratio: 0.1`（`configs/config.prod.yaml:10-15`），且无 tail sampling/ exemplar 配置；MQ 只透传 traceparent，不传播 request_id。
 - **影响**：多副本时告警/慢查询只能看到相同 `service.name` 的 trace/metrics， 无法区分具体 Pod/实例；日志里的 hostname 与 trace/metrics 无法直接 join； 采样后的 trace 与未采样请求日志难以按副本对齐；跨副本周期任务（Redis 锁） 的跳过/竞争只有单机日志，缺少统一维度聚合。
 - **建议**：为 Tracer/Meter resource 增加 `service.instance.id`/环境/namespace/ Pod 等属性，并在所有日志中复用同一实例 ID；评估在指标中提供 trace exemplar 或以 request_id 作为受控关联；在部署文档中明确多副本 Prometheus 抓取与日志 聚合配置；对定时任务补充 leader/lock 指标以便跨副本观察。
 
@@ -301,9 +301,9 @@ Kratos unary middleware:
 **状态**：未修复
 
 - **证据**：
-  - `cmd/server/wire_gen.go:28-98` 先构造 `data.NewData`（含启动 DB/Redis Ping 与 可选 ent SQL 日志，见 `internal/data/data.go:135-137,180-186`），之后才创建 TracerProvider 与 Metrics exporter；启动探测失败只有 slog Warn，没有 Trace/Metrics 记录。
-  - `internal/pkg/logger/logger.go:33-34` 定义 `Options.SlowThreshold` 但 `Build`（`:75-121`）从未读取；`cmd/server/main.go:101-110` 又把它传给 Options，而 `internal/server/middleware.go:105` 实际直接从 `bc.GetLog()` 读取，形成无效配置入口。
-  - `cmd/server/main.go:86,128-150` 的 defer 顺序为 `cleanup()` → `closeLogger()` → `c.Close()`；`c.Watch("log.level", ...)`（`:137-144`）在 logger 关闭后、配置源关闭前仍可能触发回调并写日志到已关闭的 sink（remote 会静默忽略，文件 writer 可能返回错误）；配置加载/校验失败（`:73-97`）在 logger 构建前以 panic 输出，不是结构化日志。
+  - `cmd/kratos-wsx-layout/wire_gen.go:28-98` 先构造 `data.NewData`（含启动 DB/Redis Ping 与 可选 ent SQL 日志，见 `internal/data/data.go:135-137,180-186`），之后才创建 TracerProvider 与 Metrics exporter；启动探测失败只有 slog Warn，没有 Trace/Metrics 记录。
+  - `internal/pkg/logger/logger.go:33-34` 定义 `Options.SlowThreshold` 但 `Build`（`:75-121`）从未读取；`cmd/kratos-wsx-layout/main.go:101-110` 又把它传给 Options，而 `internal/server/middleware.go:105` 实际直接从 `bc.GetLog()` 读取，形成无效配置入口。
+  - `cmd/kratos-wsx-layout/main.go:86,128-150` 的 defer 顺序为 `cleanup()` → `closeLogger()` → `c.Close()`；`c.Watch("log.level", ...)`（`:137-144`）在 logger 关闭后、配置源关闭前仍可能触发回调并写日志到已关闭的 sink（remote 会静默忽略，文件 writer 可能返回错误）；配置加载/校验失败（`:73-97`）在 logger 构建前以 panic 输出，不是结构化日志。
   - 观测资源清理顺序：`wire_gen.go:93-99` 的 cleanup 先关闭 MQ 与协程池（cleanup5/cleanup4），再关 Metrics、Tracing、Data（cleanup3/cleanup2/cleanup），最后由 `defer closeLogger()` 关闭 logger；日志 drain 在 Metrics/Tracing 关闭之后进行，若 remote 慢关闭会额外占用停机时间（2.5s 上限）。
 - **影响**：启动阶段依赖故障无法进入既有 trace/指标看板；无效 `SlowThreshold` 选项容易误导调用方；极端情况下配置回调与关闭竞态会产生无意义错误； 启动失败缺乏与运行期一致的日志结构。
 - **建议**：在数据层初始化前建立最小 logger 与 tracing/metrics（或将启动 Ping 拆到依赖就绪后执行），为启动/停机阶段增加结构化生命周期日志与耗时指标； 删除或真正使用 `Options.SlowThreshold` 并更新文档；在停止流程中先停止配置 Watch 再关闭 logger，统一清理顺序并记录关闭各阶段耗时/失败。
@@ -386,6 +386,6 @@ Kratos unary middleware:
   `internal/pkg/redirect/redirect_test.go`、`internal/server/redirect_test.go`、
   `internal/pkg/storage/storage.go`、`internal/pkg/storage/s3.go`、
   `internal/pkg/storage/s3_test.go`
-- 装配与配置：`cmd/server/main.go`、`cmd/server/providers.go`、
-  `cmd/server/wire_gen.go`、`internal/conf/validate.go`、`configs/config.yaml`、
+- 装配与配置：`cmd/kratos-wsx-layout/main.go`、`cmd/kratos-wsx-layout/providers.go`、
+  `cmd/kratos-wsx-layout/wire_gen.go`、`internal/conf/validate.go`、`configs/config.yaml`、
   `configs/config.dev.yaml`、`configs/config.prod.yaml`、`deploy/k8s/configmap.yaml`

@@ -32,7 +32,7 @@
 - 直接 `require` 43 项（`go.mod:5-49`）。
 - 间接 `require` 106 项（`go.mod:51-158`）。
 - `go list -m all` 解析出 485 个模块；`go.sum` 473 行。
-- `go list -deps ./cmd/server` 包含 711 个包；`cmd/server` 不依赖 MinIO 与时序驱动，但 `go.mod` 直接声明仍是全模板范围的下载/升级/审计面。
+- `go list -deps ./cmd/kratos-wsx-layout` 包含 711 个包；`cmd/kratos-wsx-layout` 不依赖 MinIO 与时序驱动，但 `go.mod` 直接声明仍是全模板范围的下载/升级/审计面。
 - 本机未 strip 的 `bin/server` 构建产物约 66M（`bin/` 已被 `.gitignore` 忽略）。
 
 | 依赖类别 | 直接依赖示例 | 使用位置/形态 | 维护特征 |
@@ -41,7 +41,7 @@
 | 可观测性 | `otel`、`otel/sdk/metric`、`otelhttp`、`prometheus/client_golang`、`contrib/otel` | server/tracing/metrics/service 等 | `otel` 核心 1.48.0 与 OTLP exporter 1.43.0 不一致 |
 | 数据与缓存 | `entgo.io/ent`、`go-redis/v9`、`lib/pq`、`go-sql-driver/mysql`、`modernc.org/sqlite` | `internal/data`、Ent 生成物、数据库封装 | 同一批表的 ORM 边界靠约定而非工具强制 |
 | 迁入数据库封装 | `taosdata/driver-go/v3`、`iotdb-client-go/v2`、`influxdb-client-go/v2` | `go.mod:10,18,26`；只在 `internal/pkg/database/{tdengine,iotdb,influxdb}` 及其测试引用 | 默认 `internal/data`/Wire/配置均未装配，但均为直接依赖 |
-| 对象存储与文件 | `minio/minio-go/v7` v7.4.1 | `go.mod:20`；生产代码仅 `internal/pkg/storage/s3.go:12-14`，测试 `s3_test.go` 与可选 `test/integration/minio_containers_test.go`；`file` 构建在其上 | 新增 1 个直接 + 9 个间接 `require`；未接入 `cmd/server`/`internal/data`/`configs` |
+| 对象存储与文件 | `minio/minio-go/v7` v7.4.1 | `go.mod:20`；生产代码仅 `internal/pkg/storage/s3.go:12-14`，测试 `s3_test.go` 与可选 `test/integration/minio_containers_test.go`；`file` 构建在其上 | 新增 1 个直接 + 9 个间接 `require`；未接入 `cmd/kratos-wsx-layout`/`internal/data`/`configs` |
 | 治理与安全 | `gobreaker`、`golang-jwt/jwt/v5`、`golang.org/x/crypto`、`ants`、`automaxprocs` | `breaker`、`auth`、`pool`、`main` 等 | 通用库分散在 `internal/pkg`，内部无独立版本 |
 | 测试与契约 | `miniredis/v2`、`testcontainers-go`、`kin-openapi`、`mock` | 测试文件；`test/integration/containers_test.go` | `go.mod:9,11,27,39` 与生产依赖同处主模块；testcontainers 引入 19 个 moby/containerd/docker/opencontainers 相关间接模块（`go.mod:57-58,69-76,104-112,118-119`） |
 | 工具/生成 | `google/wire`、`go.uber.org/mock`（`tool` 指令，`go.mod:160`）、`gopkg.in/yaml.v3`、`lumberjack` | Wire、mockgen、`cmd/openapi-envelope`、日志轮转 | 生成工具版本与 `buf.gen.yaml`、Makefile、CI 各自声明 |
@@ -63,15 +63,15 @@
 - `internal/data` 使用 `entdb.NewEntClientWithDriver` 复用同一个 `*sql.DB`，`WithTx` 事务内 `DB()` 返回 nil、`Database()` 绑定事务。
 - 时序封装（TDengine/IoTDB/InfluxDB）文档明确为"独立时序能力，不接入默认关系型 `internal/data` 装配"（`docs/packages/database-timeseries.md:30-31,326-327`）；实际配置与 Wire 中也未出现三者引用。
 - 但三者仍占用 4,175 行生产代码、12,953 行测试以及 3 个直接依赖，并参与 `go test ./...`、`go vet ./...`、`go build ./...`。
-- 新增 `internal/pkg/storage/s3.go` 与 `s3_test.go`，通过 `minioBackend` 适配层封装 MinIO SDK；`test/integration/minio_containers_test.go` 在 `integration && containers` 下可选运行真实 MinIO 基本契约；`internal/pkg/file` 依赖 `storage.ObjectStore` 提供上传下载与 HTTPHandler；`internal/pkg/redirect` 为独立错误封装。三者目前均未进入默认 `cmd/server`/`internal/data`/`configs` 装配，但 `go.mod`、`go build ./...` 与 `go test ./...` 已包含其全部依赖与测试。
+- 新增 `internal/pkg/storage/s3.go` 与 `s3_test.go`，通过 `minioBackend` 适配层封装 MinIO SDK；`test/integration/minio_containers_test.go` 在 `integration && containers` 下可选运行真实 MinIO 基本契约；`internal/pkg/file` 依赖 `storage.ObjectStore` 提供上传下载与 HTTPHandler；`internal/pkg/redirect` 为独立错误封装。三者目前均未进入默认 `cmd/kratos-wsx-layout`/`internal/data`/`configs` 装配，但 `go.mod`、`go build ./...` 与 `go test ./...` 已包含其全部依赖与测试。
 - S3 配置仅在 `internal/conf/conf.proto:43-44,324-350` 预留，未加入 `configs/config*.yaml`、`internal/conf/validate.go:13-62` 的 `Validate` 校验链或 Wire provider；详见 MAINT-05。
 
 ### 1.4 生成链路
 - `buf.yaml` 声明 `api` 与 `internal` 两个 buf 模块，依赖 `googleapis`/`protovalidate` 并锁定在 `buf.lock`；lint 使用 `STANDARD` 但关闭 7 条规则（`PACKAGE_VERSION_SUFFIX`、`PACKAGE_DIRECTORY_MATCH` 等，`buf.yaml:11-18`）。
 - `make api`：`buf generate --template buf.gen.yaml` → `buf build --as-file-descriptor-set -o "$tmp" api`（临时文件 `mktemp`）→ `go run ./cmd/openapi-envelope -input openapi.yaml -descriptor "$tmp"` 原地改写 `openapi.yaml` → 复制到 `internal/server/docs/openapi.yaml`（`Makefile:20-26`）。
 - `make config`：`buf generate --template buf.gen.config.yaml` 生成 `internal/conf`（`Makefile:15-16`）。
-- `make generate`：`go run -mod=mod github.com/google/wire/cmd/wire ./cmd/server` → `go generate ./...` → `go mod tidy`（`Makefile:40-43`）。
-- `go generate ./...` 还会触发：`cmd/server/wire_gen.go:3` 的 wire 指令、`internal/data/ent/generate.go:5` 的 Ent 生成、`internal/biz/todo.go:297` 的 mockgen（`go tool mockgen`）。
+- `make generate`：`go run -mod=mod github.com/google/wire/cmd/wire ./cmd/kratos-wsx-layout` → `go generate ./...` → `go mod tidy`（`Makefile:40-43`）。
+- `go generate ./...` 还会触发：`cmd/kratos-wsx-layout/wire_gen.go:3` 的 wire 指令、`internal/data/ent/generate.go:5` 的 Ent 生成、`internal/biz/todo.go:297` 的 mockgen（`go tool mockgen`）。
 - `buf.gen.yaml:5,8,11,14` 通过 `go run ...@version` 固定 protoc 插件：`protoc-gen-go@v1.36.11`、`protoc-gen-go-grpc@v1.6.2`、`protoc-gen-go-http/v3@v3.0.0-20260526000039-30da04b769dc`、`protoc-gen-openapi@v0.7.1`；`buf.gen.config.yaml:5` 同样固定 `protoc-gen-go@v1.36.11`；`go.mod:160` 只对 mockgen 使用 `tool go.uber.org/mock/mockgen`。
 - 生成文件头与运行库存在漂移迹象：`api/todo/v1/todo.pb.go:3` 为 `protoc-gen-go v1.36.11`（`go.mod:45` 为 protobuf v1.36.12）；`api/todo/v1/todo_http.pb.go:3` 为 `protoc-gen-go-http v2.9.2`（`buf.gen.yaml:11` 为伪版本 `v3.0.0-...`）。
 - `cmd/openapi-envelope` 为 616 行实现 + 401 行测试，自行识别流式 RPC、补齐统一响应 envelope schema，并保留默认错误响应 schema。
@@ -133,10 +133,10 @@
 - 状态：未修复
 - 证据：
   - `go.mod:10,18,20,26` 直接引入 IoTDB/InfluxDB/MinIO/TDengine 客户端；MinIO 新增 1 个直接与 9 个间接 `require`。
-  - 时序三者只在 `internal/pkg/database/{iotdb,influxdb,tdengine}` 与测试中被引用；MinIO 只在 `internal/pkg/storage/s3.go:12-14`/`s3_test.go` 中被引用；`internal/data`、`cmd/server`、`configs` 无引用（grep 结果为空，`go list -deps ./cmd/server` 中 MinIO 与时序驱动包数量均为 0）。
+  - 时序三者只在 `internal/pkg/database/{iotdb,influxdb,tdengine}` 与测试中被引用；MinIO 只在 `internal/pkg/storage/s3.go:12-14`/`s3_test.go` 中被引用；`internal/data`、`cmd/kratos-wsx-layout`、`configs` 无引用（grep 结果为空，`go list -deps ./cmd/kratos-wsx-layout` 中 MinIO 与时序驱动包数量均为 0）。
   - `internal/pkg/database` 生产 8,375 行、测试 24,924 行（其中时序 4,175/12,953 行）；`internal/pkg` 生产 20,083 行、测试 44,701 行；`go test ./...`/`go vet ./...`/`go build ./...` 覆盖整个模块。
 - 影响：
-  - 模板用户即使不使用时序库或 S3，也要下载/升级这些驱动，`go.mod` 安全更新、模块缓存与编译时间被可选能力拖累；`cmd/server` 二进制虽未链接它们，但全仓构建/测试面已包含。
+  - 模板用户即使不使用时序库或 S3，也要下载/升级这些驱动，`go.mod` 安全更新、模块缓存与编译时间被可选能力拖累；`cmd/kratos-wsx-layout` 二进制虽未链接它们，但全仓构建/测试面已包含。
   - 迁入包的大测试集约占 `internal/pkg` 测试 56%，新增 S3/文件封装又增加约 3,491 行生产与测试代码，成为默认维护负担。
 - 建议：
   - 在文档中明确时序库与 S3 的"可选/实验"状态及默认未装配事实。
@@ -176,7 +176,7 @@
 - 证据：
   - 已部分改善：mockgen 已通过 `go.mod:160` 的 `tool go.uber.org/mock/mockgen`（v0.6.0）及 `internal/biz/todo.go:297` 的 `go tool mockgen` 固定，不再依赖网络解析版本。
   - 仍未封闭：`Makefile:8-11` 仍用 `@latest` 安装 wire/buf/mockgen（mockgen 与 `go tool` 形成两套来源）。
-  - `Makefile:41` 与 `cmd/server/wire_gen.go:3` 用 `go run -mod=mod github.com/google/wire/cmd/wire`。
+  - `Makefile:41` 与 `cmd/kratos-wsx-layout/wire_gen.go:3` 用 `go run -mod=mod github.com/google/wire/cmd/wire`。
   - `buf.gen.yaml:5,8,11,14` 与 `buf.gen.config.yaml:5` 使用 `go run ...@version` 每次联网解析。
   - CI 中 `bufbuild/buf-setup-action@v1` 未指定 buf 版本（`.github/workflows/go.yml:40-43`）。
   - CI 中 `golangci-lint-action@v7` 使用 `version: latest`（`.github/workflows/go.yml:69-72`）；Go 由 `go-version-file: go.mod` 决定（第 17-20 行）。
@@ -193,7 +193,7 @@
 - 状态：未修复（本次新增）
 - 证据：
   - `internal/conf/conf.proto:43-44` 在 `Bootstrap` 增加 `S3 s3 = 18`；`:324-350` 定义 12 个字段，`:325-326` 注释称"当前模板尚未装配到服务，默认关闭。启用时会校验 endpoint、bucket 与凭据配置"。
-  - `internal/conf/validate.go:13-62` 的 `Validate` 依次校验 log/pool/server/tracing/metrics/auth/security/rate_limit/idempotency/client/registry/cache/lock/mq/jobs/data，全文无 S3 校验函数或调用；`configs/config*.yaml` 无 `s3` 配置段；`cmd/server`、`internal/data` 无 `internal/pkg/storage`/S3 provider。
+  - `internal/conf/validate.go:13-62` 的 `Validate` 依次校验 log/pool/server/tracing/metrics/auth/security/rate_limit/idempotency/client/registry/cache/lock/mq/jobs/data，全文无 S3 校验函数或调用；`configs/config*.yaml` 无 `s3` 配置段；`cmd/kratos-wsx-layout`、`internal/data` 无 `internal/pkg/storage`/S3 provider。
   - `internal/pkg/storage/s3.go:92-148` 的 `NewS3Store` 会校验 endpoint、bucket、凭证、`MaxRetries < 0`，但 `S3Options` 的 `PartSize uint64`、`Concurrency uint` 与 proto 的 `int64`/`int32`（注释要求"不得为负"）需要显式转换与校验；proto 无 `Credentials` 字段，`S3Options.Credentials` 只能由调用方构造。
   - 生成的 `internal/conf/conf.pb.go:61-62`、`:1448-1451` 已包含 `S3` 字段与相同注释；`docs/configuration.md:206-213`、`docs/packages/storage.md:125-127`、`AGENTS.md:305-310` 均说明其未接入；但 `docs/gap-analysis.md:49` 仍停留在"本地实现，S3/OSS 可按接口扩展"。
 - 影响：
@@ -221,7 +221,7 @@
 - 状态：未修复
 - 证据：
   - `Makefile:40-43` 的 `generate` 先显式运行 wire，再执行 `go generate ./...`。
-  - `cmd/server/wire_gen.go:3` 自身也有 `//go:generate go run -mod=mod github.com/google/wire/cmd/wire`，导致 wire 被触发两次。
+  - `cmd/kratos-wsx-layout/wire_gen.go:3` 自身也有 `//go:generate go run -mod=mod github.com/google/wire/cmd/wire`，导致 wire 被触发两次。
   - `go generate ./...` 同时触发 `internal/data/ent/generate.go:5`（Ent）与 `internal/biz/todo.go:297`（mockgen），最后 `go mod tidy`。
   - wire/ent 命令都使用 `-mod=mod`，允许生成过程改写 `go.mod`/`go.sum`。
 - 影响：
@@ -458,7 +458,7 @@
 - `buf.lock`
 - `cmd/openapi-envelope/main.go`
 - `cmd/openapi-envelope/main_test.go`
-- `cmd/server/wire_gen.go`
+- `cmd/kratos-wsx-layout/wire_gen.go`
 - `internal/data/ent/generate.go`
 - `internal/data/ent/client.go`
 - `internal/biz/todo.go`

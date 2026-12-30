@@ -223,7 +223,7 @@
 - 状态：未修复
 - 当前证据：`internal/pkg/idempotency/idempotency.go:1-7` 声明 Store 仅进程内；
   `idempotency.go:90-100` 在错误且 ctx 取消/超时时删除条目，其余错误仍缓存；
-  `cmd/server/providers.go:148-151` 仅创建进程内 Store；
+  `cmd/kratos-wsx-layout/providers.go:148-151` 仅创建进程内 Store；
   `internal/pkg/client/client.go:77-96` 与 `internal/pkg/client/http.go:301-307`
   仍允许带 `Idempotency-Key` 的 POST 重试。`idempotency.go:76-86` 的 panic
   清理与 `idempotency.go:62-66` 的等待者重试只改善单进程内恢复，不改变跨副本
@@ -385,7 +385,7 @@
 
 - 严重度：中
 - 状态：未修复
-- 当前证据：`cmd/server/main.go:56-60` 在 `BeforeStop` 调用
+- 当前证据：`cmd/kratos-wsx-layout/main.go:56-60` 在 `BeforeStop` 调用
   `ShutdownStreams()`；`internal/server/shutdown.go:68-79` 只设置内部
   `shuttingDown` 并取消流/共享上下文，没有向 HTTP readiness 暴露状态；
   `internal/server/http.go:130-131` 的 `/readyz` 直接调用
@@ -637,7 +637,7 @@
 - 影响：匿名、未限流、无请求超时的上传/下载接口可被慢速连接、高频请求或
   大体积 multipart（尤其是非目标字段/前置 part）长期占用连接与 CPU；下载
   可耗尽出口带宽；上传/下载不受超时与幂等策略保护。长传输不会被
-  `ShutdownStreams` 取消，实例停机时最多等待 `StopTimeout`（`cmd/server/main.go:26-27`
+  `ShutdownStreams` 取消，实例停机时最多等待 `StopTimeout`（`cmd/kratos-wsx-layout/main.go:26-27`
   的 15s）后被强制断开。
 - 建议：为文件处理器显式包装鉴权、限流、审计与读写超时，或提供基于 Kratos
   中间件的注册适配；上传使用 `MaxBytesReader` 或按 `MaxSize` 加 multipart
@@ -797,7 +797,7 @@
 - 缓存：`internal/pkg/cache/cache.go`
 - 锁与租约：`internal/pkg/lock/lock.go`
 - 幂等：`internal/pkg/idempotency/idempotency.go`、
-  `cmd/server/providers.go`、`internal/server/middleware.go`
+  `cmd/kratos-wsx-layout/providers.go`、`internal/server/middleware.go`
 - 消息队列：`internal/pkg/mq/mq.go`、`internal/pkg/mq/memory.go`、
   `internal/pkg/mq/consumer.go`
 - 调度器：`internal/job/scheduler.go`、`internal/job/todo.go`、
@@ -807,7 +807,7 @@
 - 健康检查与停机：`internal/pkg/health/health.go`、
   `internal/server/shutdown.go`、`internal/server/http.go`、
   `internal/server/grpc.go`、`internal/server/grpc_health.go`、
-  `internal/server/stream.go`、`cmd/server/main.go`
+  `internal/server/stream.go`、`cmd/kratos-wsx-layout/main.go`
 - 对象存储与文件：`internal/pkg/storage/storage.go`、
   `internal/pkg/storage/s3.go`、`internal/pkg/file/file.go`、
   `internal/pkg/file/http.go`

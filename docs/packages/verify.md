@@ -204,7 +204,7 @@ case errors.Is(err, verify.ErrNotFound):
 
 ## 集成
 
-- 典型接入方式是在依赖注入层（`cmd/server/providers.go` 或业务服务构造处）创建单个 `*verify.Manager`，并以 `verify.Store` 接口注入 `biz` 层，避免业务直接依赖具体实现。
+- 典型接入方式是在依赖注入层（`cmd/kratos-wsx-layout/providers.go` 或业务服务构造处）创建单个 `*verify.Manager`，并以 `verify.Store` 接口注入 `biz` 层，避免业务直接依赖具体实现。
 - 当前仓库内没有业务代码引用该包；需要发送验证码时，可在 `biz` 用例中调用 `Issue` 后通过 `internal/pkg/mail` 的邮件/短信接口发送。
 - 多实例部署时，进程内 `Manager` 不共享状态：在 A 实例签发的验证码无法在 B 实例校验，容量与冷却也各自独立。需要跨实例一致时应实现 `Store` 接口并替换为 Redis 等共享存储实现（本包不提供）。
 - 建议将 `ErrCooldown`、`ErrTooManyTries`、`ErrNotFound` 等映射为适当的 API 错误原因（如业务错误枚举），不要直接暴露内部错误文本。

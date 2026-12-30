@@ -38,7 +38,7 @@
 ## P1：生产常用能力
 
 7. ✅ **缓存与分布式锁封装** — `internal/pkg/cache`（cache-aside、TTL、负缓存防穿透、按 key 串行化加载、内存/Redis Store）与 `internal/pkg/lock`（内存/Redis 分布式锁）。
-8. ✅ **消息队列封装** — `internal/pkg/mq` 统一消息模型/Broker 抽象、内存 Broker、消费者 `transport.Server`、重试、死信、幂等去重、trace 透传；在 `cmd/server` 作为额外 `transport.Server` 装配，生产按选型替换 NATS/MQTT/Kafka 适配器。
+8. ✅ **消息队列封装** — `internal/pkg/mq` 统一消息模型/Broker 抽象、内存 Broker、消费者 `transport.Server`、重试、死信、幂等去重、trace 透传；在 `cmd/kratos-wsx-layout` 作为额外 `transport.Server` 装配，生产按选型替换 NATS/MQTT/Kafka 适配器。
 9. ✅ **服务发现与 RPC 治理** — `internal/pkg/registry` 支持 direct/static/DNS（K8s Headless Service，默认方案）；客户端接入发现、负载均衡选择器（Kratos selector）与健康检查（`WithHealthCheck`）。
 10. ✅ **配置增强** — `configx.SourcesWithOptions` 支持自定义环境与额外配置源（远端配置中心 source 可直接追加）；`configx.Resolver` 环境变量解析、`conf.Validate` 校验、`log.level` 热加载（Kratos Watch）、Secret 通过环境变量/Secret 注入的约定。
 11. ✅ **定时任务增强** — `internal/job`：分布式锁避免多实例重复、单任务超时、失败重试与退避、Trace/Metrics、`Trigger` 手动触发与 `Names`。

@@ -246,7 +246,7 @@ if err := p.Run(ctx, func(ctx context.Context) error {
 `SubmitContext` 的容量等待响应上下文取消，不会因池饱和泄漏等待 goroutine；
 也可通过 `Running()`、`Waiting()`、`Cap()`、`IsClosed()` 查看池状态，使用
 `Tune(size)` 调整容量，并使用 `ReleaseTimeout`（推荐）或 `Release` 关闭。
-线程池在 `cmd/server/providers.go` 中创建，并通过 Wire 清理函数释放。
+线程池在 `cmd/kratos-wsx-layout/providers.go` 中创建，并通过 Wire 清理函数释放。
 
 ## `internal/pkg/configx`
 
@@ -300,8 +300,8 @@ if err := conf.Validate(&bc); err != nil {
 环境选择优先级为 `-env`，其次是 `APP_ENV`，最后默认 `dev`：
 
 ```bash
-go run ./cmd/server -conf ./configs -env test
-APP_ENV=prod go run ./cmd/server -conf ./configs
+go run ./cmd/kratos-wsx-layout -conf ./configs -env test
+APP_ENV=prod go run ./cmd/kratos-wsx-layout -conf ./configs
 ```
 
 `configx.Resolver` 解析 `${KEY:default}` 占位符，优先级为“配置键 → 进程环境
@@ -416,7 +416,7 @@ cleanup := func() {
 return tp, cleanup, nil
 ```
 
-Provider 在 `cmd/server/providers.go` 中创建，传递给 HTTP/gRPC 服务以安装
+Provider 在 `cmd/kratos-wsx-layout/providers.go` 中创建，传递给 HTTP/gRPC 服务以安装
 Tracing 中间件，并由 Wire 清理函数关闭。关闭 Tracing 时使用
 `noop.NewTracerProvider()`，服务和中间件保持不变。`tracing.New` 同时设置
 全局 TracerProvider 与 TraceContext/Baggage propagator，供 MQ、定时任务等
@@ -470,7 +470,7 @@ nil 任务、空名称、重复名称、非法表达式或被拒绝的描述符�
 `Start` 等待。需要后台并发执行时提交到有界的 `internal/pkg/pool`，但任务本身
 应使用阻塞式 `pool.Run` 并返回错误，以便调度器执行重试、超时与锁管理。
 
-消息队列消费者使用 `internal/pkg/mq`，在 `cmd/server` 作为额外的
+消息队列消费者使用 `internal/pkg/mq`，在 `cmd/kratos-wsx-layout` 作为额外的
 `transport.Server` 与 Cron 调度器一起启动和停止，共享 Kratos 应用生命周期。
 
 ## `internal/pkg/consts`
@@ -628,8 +628,11 @@ Health 服务实时执行探针（singleflight 合并并发、Watch 复用 250ms
 依赖故障时返回 `NOT_SERVING`；gRPC health 跳过一元业务超时。`server.pprof=true`
 时还会挂载 `/debug/pprof/`。HTTP 服务关闭了 Kratos 服务级超时，
 `server.http.timeout` 由中间件仅施加于一元 RPC；SSE/WebSocket 流与基础设施
-端点不受该超时限制。`main.go` 配置 15s 停机超时并在 `BeforeStop` 调用
-`server.ShutdownStreams()` 取消活跃长连接流。
+端点不受该超时限制。wsx 的 `/ws` 路由经 `srv.Handle` 注册，只经过 HTTP filter
+链而不经过一元中间件；其升级请求受 `streamLifecycleFilter` 保护（`ShutdownStreams`
+后返回 503），已建立的 wsx 连接由 `WSServer.Stop`（`ws.Server.Stop`）关闭。
+`main.go` 配置 15s 停机超时并在 `BeforeStop` 调用 `server.ShutdownStreams()`
+取消活跃流上下文并拒绝新增长连接。
 
 ## `internal/pkg/ratelimit`、`breaker`、`idempotency`
 
@@ -713,7 +716,7 @@ err = c.Invalidate(ctx, id)
 
 模板不提供 migrations 工具或自动建表（已移除 `cmd/migrate`、迁移文件与
 `auto_migrate` 配置）。数据库 schema 与数据必须由人工执行 SQL 修改；
-`cmd/server` 启动时只连接数据库并做健康探测。测试使用手工 DDL 建表。
+`cmd/kratos-wsx-layout` 启动时只连接数据库并做健康探测。测试使用手工 DDL 建表。
 
 模板默认使用 Ent；`biz.ListOptions` 使用存储无关的 `TodoFilter`/`TodoOrder`，
 service 负责把 AIP 过滤/排序转译为领域树（含 id UUID 校验与规范化），data
@@ -772,7 +775,8 @@ request_id/trace_id 等请求级元数据。
 HTTP 状态一致，并将响应体读取限制在 `MaxResponseBodySize` 以内；客户端 2xx
 但 `status=false` 的响应同样返回错误，204/205/空体 2xx 视为成功，明显非 JSON
 或流式响应（如 `text/event-stream`）不会被统一响应解码器读取。
-统一响应仅应用于一元 HTTP 接口；SSE/WebSocket 流式接口与基础设施端点不受影响。
+统一响应仅应用于一元 HTTP 接口；SSE/WebSocket 流式接口（包括经 `srv.Handle`
+注册、认证在 101 后由 wsx AUTH 帧完成的 `/ws` 路由）与基础设施端点不受影响。
 `WatchTodos` 的 SSE 流返回 action 为 `snapshot` 的一页快照后结束；
 `SyncTodos` 以 GET WebSocket 握手交换帧，OpenAPI 中帧负载 schema 记录在
 `x-websocket` 扩展。

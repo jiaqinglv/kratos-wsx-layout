@@ -10,7 +10,8 @@
 
 ### 1.1 服务装配与分层边界
 
-`internal/server` 同时构造 HTTP 与 gRPC 服务，由 `cmd/server/wire_gen.go` 通过 Wire 注入同一个 `*idempotency.Store`、`auth.Verifier`、`health.Checker`、`metrics.Exporter` 和 `trace.TracerProvider`。设计意图是让两种传输共享同一套业务 service、错误归一化、i18n、鉴权、限流、幂等与健康状态，并通过 Kratos `transport.Server` 接入统一的启停流程。`server.ProviderSet` 只暴露 `NewGRPCServerWithStore` / `NewHTTPServerWithStore`；不带 store 的变体仅用于测试与兼容调用。
+`internal/server` 同时构造 HTTP 与 gRPC 服务，由 `cmd/kratos-wsx-layout/wire_gen.go` 通过 Wire 注入同一个 `*idempotency.Store`、`auth.Verifier`、`health.Checker`、`metrics.Exporter` 和 `trace.TracerProvider`。设计意图是让两种传输共享同一套业务 service、错误归一化、i18n、鉴权、限流、幂等与健康状态，并通过 Kratos `transport.Server` 接入统一的启停流程。`server.ProviderSet` 暴露 `NewGRPCServerWithStore` / `NewHTTPServerWithStore` /
+`NewWSServer`；不带 store 的 HTTP/gRPC 变体仅用于测试与兼容调用。
 
 HTTP 侧存在两层横切机制：
 
@@ -29,7 +30,7 @@ gRPC 侧 `/grpc.health.v1.Health/*` 与 reflection（Kratos 默认注册，`inte
 
 为避免 Kratos 默认 1s 服务级超时截断长连接与 `/readyz`，HTTP 与 gRPC 均显式设置 `Timeout(0)`（`internal/server/http.go:94`、`internal/server/grpc.go:58`），再由 `unaryTimeoutMiddleware` 对一元业务请求按 `server.http/grpc.timeout` 施加 deadline。HTTP 流式 operation 从 `v1.TodoService_ServiceDesc.Streams` 动态生成跳过集合（`internal/server/middleware.go:154-160`）；gRPC health 与 reflection 使用手写的 operation 名单（`middleware.go:164-170`）。
 
-停机由 `cmd/server/main.go:48-67` 的 `kratos.BeforeStop` 调用 `serverpkg.ShutdownStreams()`，取消全局 `defaultStreamTracker` 中登记的流上下文并进入 `shuttingDown` 状态；新 HTTP 流由 `streamLifecycleFilter` 返回 503，新 gRPC 流由自定义流拦截器返回 `Unavailable`；HTTP 侧还对 hijacked WebSocket 连接注册 `closeHijacked`（`http.go:182-184,232-240`）。`StopTimeout` 为 15s。`streamTracker` 在 `shutdown` 时同时取消 `shutdownCtx`，供 gRPC health 共享探针使用；探针真实完成才写入 250ms 缓存，停机取消的探针不污染缓存（`internal/server/grpc_health.go:144-167`）。注意：Kratos HTTP 流在创建/设置上下文时使用 `context.WithoutCancel`，SSE handler 通过 `stream.Context()` 仍看不到该取消（见 TR-03）；gRPC 流若阻塞在系统调用中，也需依赖 Stop 超时后强制停止（`internal/server/stream.go:23-26`）。
+停机由 `cmd/kratos-wsx-layout/main.go:48-67` 的 `kratos.BeforeStop` 调用 `serverpkg.ShutdownStreams()`，取消全局 `defaultStreamTracker` 中登记的流上下文并进入 `shuttingDown` 状态；新 HTTP 流由 `streamLifecycleFilter` 返回 503，新 gRPC 流由自定义流拦截器返回 `Unavailable`；HTTP 侧还对 hijacked WebSocket 连接注册 `closeHijacked`（`http.go:182-184,232-240`）。`StopTimeout` 为 15s。注意：`streamLifecycleFilter` 只覆盖升级请求处理器生命周期；wsx `UpgradeHTTP` 在 hijack 后立即返回，已建立的 wsx 连接不在 tracker 中，`ShutdownStreams` 只拒绝新的 `/ws` 请求/升级，已建立连接由 `WSServer.Stop`/`ws.Server.Stop` 在 Kratos 应用停机时与 HTTP server 并发执行 `Stop` 关闭。`streamTracker` 在 `shutdown` 时同时取消 `shutdownCtx`，供 gRPC health 共享探针使用；探针真实完成才写入 250ms 缓存，停机取消的探针不污染缓存（`internal/server/grpc_health.go:144-167`）。注意：Kratos HTTP 流在创建/设置上下文时使用 `context.WithoutCancel`，SSE handler 通过 `stream.Context()` 仍看不到该取消（见 TR-03）；gRPC 流若阻塞在系统调用中，也需依赖 Stop 超时后强制停止（`internal/server/stream.go:23-26`）。
 
 ### 1.3 统一响应、错误与语言
 
@@ -56,6 +57,7 @@ HTTP 绑定失败、404/405 等绕过 service middleware 的边界错误统一�
 | 一元业务 HTTP | 全部 | 完整链 | 有（可配置） | 全部启用 | 是 | 否 |
 | HTTP SSE `WatchTodos` | 全部 | 实际走一元链（timeout 跳过） | 跳过 | auth/limit/validate 启用；幂等视 `methods` 可误启用 | 流前错误走信封；流内 `event: error` 为 Kratos Status JSON | 仅 filter 跟踪，handler 的 `stream.Context()` 看不到取消 |
 | HTTP WS `SyncTodos` | 全部 | Upgrade 后才进入一元链（timeout 跳过） | 跳过 | 握手阶段未执行 | 升级前错误走信封（Upgrade 失败可能双写）；升级后控制帧/关闭 | 跟踪 + 关闭 hijacked conn；Detached ctx 不感知取消 |
+| wsx WebSocket `/ws`（`srv.Handle`） | 全部（含安全头/敏感头清理/CORS） | 无 | 跳过 | 握手阶段不执行；认证在 101 后由 wsx AUTH 帧 + `auth.Verifier` 完成，无限流 | 仅 `ShutdownStreams` 后的 503 走信封；升级/控制帧由 wsx 处理 | 仅升级请求处理器生命周期；已建立连接由 `WSServer.Stop` 关闭 |
 | HTTP 基础设施端点 | 全部（含 i18n/CORS/RequestID/recovery） | 无 | 无 | 无 | 否（panic 时被 filter 写成信封） | 否 |
 | `file.HTTPHandler`（经 `srv.HandleFunc` 挂载） | 全部 | 无 | 无（服务级 `Timeout(0)`，handler 不设） | 无 | 上传成功/错误走信封，下载为二进制；错误不做 i18n/边界日志 | 否（不在 `streamingHTTPPaths`） |
 | gRPC 一元业务 | 无 | 完整链（解码后才进入） | 有 | 全部启用 | 不适用 | 否 |
@@ -72,7 +74,7 @@ HTTP 绑定失败、404/405 等绕过 service middleware 的边界错误统一�
 
 ### 1.7 现有测试覆盖与缺口
 
-已有测试覆盖：服务端中间件构造与 timeout 跳过、共享幂等 Store、HTTP `/readyz`、绑定错误信封、filter recovery、流拦截器与停机拒绝/逐消息校验、错误本地化、gRPC health/reflection 治理豁免与 auth 白名单、幂等校验顺序与跨语言重放、边界错误日志（`internal/server/transport_extra_test.go`）、HTTP 重定向 handler（`internal/server/redirect_test.go:45-82`）、重定向校验与 gRPC 隔离（`internal/pkg/redirect/redirect_test.go:95-181`、`internal/pkg/errs/redirect_test.go:64-133`、`internal/pkg/i18n/i18n_test.go:366-390`）、response 对非法 Redirector 的拒绝（`internal/pkg/response/response_test.go:473-540`）、stop tracker/stream filter 与 hijacked 关闭（`shutdown_extra_test.go:38-285`）、gRPC health 单飞/缓存/超时/停机、404/405 信封、OpenAPI schema 结构、文件 HTTP 处理器（`internal/pkg/file/http_test.go`）、`file.HTTPHandler` 经 Kratos 服务 Filter 挂载测试（`internal/server/file_http_test.go:79-263`，覆盖 Filter、信封、Range/HEAD/404/413 与 CORS 预检）以及集成 HTTP/gRPC 与生成流客户端/本地化（`test/integration/*.go`）。
+已有测试覆盖：服务端中间件构造与 timeout 跳过、共享幂等 Store、HTTP `/readyz`、绑定错误信封、filter recovery、流拦截器与停机拒绝/逐消息校验、错误本地化、gRPC health/reflection 治理豁免与 auth 白名单、幂等校验顺序与跨语言重放、边界错误日志（`internal/server/transport_extra_test.go`）、HTTP 重定向 handler（`internal/server/redirect_test.go:45-82`）、重定向校验与 gRPC 隔离（`internal/pkg/redirect/redirect_test.go:95-181`、`internal/pkg/errs/redirect_test.go:64-133`、`internal/pkg/i18n/i18n_test.go:366-390`）、response 对非法 Redirector 的拒绝（`internal/pkg/response/response_test.go:473-540`）、stop tracker/stream filter 与 hijacked 关闭（`shutdown_extra_test.go:38-285`）、gRPC health 单飞/缓存/超时/停机、404/405 信封、OpenAPI schema 结构、文件 HTTP 处理器（`internal/pkg/file/http_test.go`）、`file.HTTPHandler` 经 Kratos 服务 Filter 挂载测试（`internal/server/file_http_test.go:79-263`，覆盖 Filter、信封、Range/HEAD/404/413 与 CORS 预检）以及集成 HTTP/gRPC 与生成流客户端/本地化（`test/integration/*.go`）、wsx `/ws` 单元与端到端用例（`internal/server/ws_test.go`、`internal/server/ws_edge_test.go`、`test/integration/ws_test.go`，覆盖禁用/自定义路径/Origin、真实客户端 AUTH 接受与拒绝、`ShutdownStreams` 后 503、`WSServer.Stop` 关闭活跃连接与生命周期幂等）。
 
 可核对缺口：没有启用 `auth.enabled` / 低限流时的畸形请求或 WebSocket 握手测试；没有长驻 SSE 的停机取消测试；没有流式错误 payload/控制帧契约测试（也未验证内部 cause 是否泄露）；没有 `file.HTTPHandler` 挂载后的鉴权/限流/超时/i18n 翻译与并发测试；没有 405 `Allow`、406/415 内容协商测试；没有 `idempotency.required=true` 下真实 gRPC health 端到端测试；没有 OpenAPI 与运行时路由表/校验约束双向校验；没有开启 io 的请求语言交叉的幂等重放集成测试。
 
@@ -116,13 +118,14 @@ HTTP 绑定失败、404/405 等绕过 service middleware 的边界错误统一�
 - 证据：`_TodoService_SyncTodos0_HTTP_Handler` 仍先调用 `http.NewWebSocketServerStream(ctx)`（`api/todo/v1/todo_http.pb.go:160-165`），该函数内部立即执行 `upgrader.Upgrade`（Kratos `transport/http/stream.go:106-125`），之后才设置 operation 并调用 `ctx.Middleware`（`todo_http.pb.go:166-171`）。因此 `auth.Server`、`ratelimit`、`idempotency` 等一元中间件都在 101 之后才运行；`stream.Close(err)` 对已升级连接写入 `\x1eerror:` 控制帧与关闭帧并返回 `nil`（Kratos `transport/http/stream.go:291-305`）。i18n 中间件顺序调整与治理豁免均未改变 Upgrade 时序。
 - 影响：启用 `auth.enabled` 后未认证 WebSocket 客户端收到 `101 Switching Protocols` 再被关闭，而不是 HTTP 401 JSON 信封；限流无法拒绝握手；若 `idempotency.methods` 包含 GET 或 operation 前缀，幂等中间件会包住整个流。非 WebSocket 请求触发 `Upgrader.Upgrade` 失败时，gorilla 已先写出 400 文本，生成 handler 又返回错误交给统一 ErrorEncoder，存在双重写响应/状态与 envelope 混合的风险。OpenAPI 中 `/v1/todos/sync` 的 `default` 错误响应也因此只覆盖升级前失败。
 - 建议：把认证、限流、幂等判定放到 `NewWebSocketServerStream` 之前的 HTTP filter/路由级 preflight；或在模板侧生成自定义 WS handler，先完成治理再升级。明确“升级前失败返回 HTTP 错误信封、升级后失败返回何种关闭码/控制帧”的契约，并为启用认证/限流的握手失败补集成测试。
+- 同类边界（wsx 模板路由）：模板新增的 wsx `/ws` 路由经 `srv.Handle` 注册（`internal/server/http.go:115-118`、`internal/server/ws.go:116-121`），完全不经过一元 service middleware；认证在 101 后由 wsx AUTH 帧回调执行，握手阶段同样缺少限流/来源保护，需在前置网关或 wsx 回调中补充（详见 `docs/wsx.md` 与 `docs/design/security.md` SEC-20）。
 
 ### TR-03 HTTP 流式上下文被 `WithoutCancel` 剥离，停机取消不可达（高）
 
 - 当前状态：**未修复**。
 - 证据：`streamLifecycleFilter` 将 `trackStream` 派生出的可取消 ctx 交给 router（`internal/server/http.go:169-188`）。但 Kratos 生成的 `WatchTodos`/`SyncTodos` 创建 SSE/WS stream 时会调用 `detachStreamContext(ctx)`（`context.WithoutCancel`），`stream.SetContext(ctx)` 也再次剥离 deadline/cancel（Kratos `transport/http/stream.go:93-104,127-146`）；生成代码在中间件内再次 `stream.SetContext(ctx)`（`api/todo/v1/todo_http.pb.go:152,168`）。业务 handler 使用 `stream.Context()`（`internal/service/todo.go:193,226,241,258`）拿到的正是不带 `Done/Err` 的上下文。HTTP filter 对被取消的 ctx 只对 hijacked 连接执行 `closeHijacked`（`http.go:182-184,232-240`），SSE 响应未被 hijack。
   - 新测试 `TestStreamLifecycleFilter`（`shutdown_extra_test.go:108-251`）验证的是 filter 包裹的裸 handler ctx 取消与 hijacked 连接关闭，未经过生成的 Kratos SSE stream，因此未覆盖该剥离路径。
-- 影响：`BeforeStop` 调用 `ShutdownStreams` 时，SSE handler（以及 WebSocket handler 在两次 Recv 之间的数据库调用）看不到取消信号；SSE 长流只能等 Kratos HTTP `Shutdown` 超时 15s 后强制 `Close`，与 `cmd/server/main.go:57`、`docs/configuration.md:184`“主动取消活跃的 SSE/WebSocket/gRPC 流”的承诺不完全相符（WebSocket 连接可被 `closeHijacked` 中断阻塞读，但 detached ctx 仍不会通知业务逻辑）。gRPC 流因自定义拦截器保持原始 ctx 并逐次检查取消，HTTP/gRPC 停机语义因此分裂。
+- 影响：`BeforeStop` 调用 `ShutdownStreams` 时，SSE handler（以及 WebSocket handler 在两次 Recv 之间的数据库调用）看不到取消信号；SSE 长流只能等 Kratos HTTP `Shutdown` 超时 15s 后强制 `Close`，与 `cmd/kratos-wsx-layout/main.go:57`、`docs/configuration.md:184`“主动取消活跃的 SSE/WebSocket/gRPC 流”的承诺不完全相符（WebSocket 连接可被 `closeHijacked` 中断阻塞读，但 detached ctx 仍不会通知业务逻辑）。gRPC 流因自定义拦截器保持原始 ctx 并逐次检查取消，HTTP/gRPC 停机语义因此分裂。
 - 建议：不要依赖 `stream.Context()` 作为取消源；在模板可控的流式包装层或 filter 中向请求注入可由停机取消的 response writer/连接关闭逻辑（SSE 需要能主动关闭连接或让写操作返回错误），或改为模板自有流式 handler 保留可取消 ctx。至少修正文档承诺，并增加长驻 SSE 在停机时被及时取消的集成测试。
 
 ### TR-04 SSE/WebSocket 错误契约与 OpenAPI/文档不一致（中）
@@ -227,7 +230,7 @@ HTTP 绑定失败、404/405 等绕过 service middleware 的边界错误统一�
 
 - 当前状态：**未修复（新增，TR-15）**。
 - 证据：
-  - `internal/pkg/file.HTTPHandler` 的 `Upload`/`Download` 是标准 `net/http` handler（`internal/pkg/file/http.go:95-181`），当前未在 `internal/server` 或 `cmd/server` 中装配，`docs/packages/file.md:149-159` 说明通过 `srv.HandleFunc`/`srv.Handle` 注册时只经过 Kratos HTTP Filter 链，**不会自动进入**鉴权、限流、幂等、超时与 i18n 翻译。挂载到 Kratos HTTP 服务后实际只经过 `RequestContext → i18n.HTTPFilter → httpRecovery → stripHeaders → CORS → RequestID → ClientIP → streamLifecycle`，但 `streamLifecycle` 仅匹配 `streamingHTTPPaths`（`http.go:141-144,172-175`），文件路径无停机跟踪；没有 service middleware 的 auth/rateLimit/validate/idempotency/tracing/metrics/slowLog/errs.Server/一元超时。
+  - `internal/pkg/file.HTTPHandler` 的 `Upload`/`Download` 是标准 `net/http` handler（`internal/pkg/file/http.go:95-181`），当前未在 `internal/server` 或 `cmd/kratos-wsx-layout` 中装配，`docs/packages/file.md:149-159` 说明通过 `srv.HandleFunc`/`srv.Handle` 注册时只经过 Kratos HTTP Filter 链，**不会自动进入**鉴权、限流、幂等、超时与 i18n 翻译。挂载到 Kratos HTTP 服务后实际只经过 `RequestContext → i18n.HTTPFilter → httpRecovery → stripHeaders → CORS → RequestID → ClientIP → streamLifecycle`，但 `streamLifecycle` 仅匹配 `streamingHTTPPaths`（`http.go:141-144,172-175`），文件路径无停机跟踪；没有 service middleware 的 auth/rateLimit/validate/idempotency/tracing/metrics/slowLog/errs.Server/一元超时。
   - 错误路径直接 `response.EncodeError(w, r, normalizeHTTPError(err))`（`http.go:213-242`），没有调用 `i18n.TranslateError`，也没有注入边界错误日志（对比 `encodeErrorWithLogger`）；`i18n.HTTPFilter` 仍会写 `Content-Language`/`Vary`（`i18n.go:193-207`），导致中文请求响应带 `Content-Language: zh-CN` 但 message 仍是固定英文。错误 Reason（`FILE_NOT_FOUND`、`FILE_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`、`UNSUPPORTED_FILE_EXTENSION`、`INVALID_FILENAME`、`INVALID_FILE_KEY`、`INVALID_FILE_REQUEST`、`PRESIGN_UNSUPPORTED`、`INVALID_MULTIPART`、`FILE_REQUIRED`、`FILE_KEY_REQUIRED`）既不在一元 `error_reason.proto` 也不在 en/zh 目录中。
   - 上传没有 `http.MaxBytesReader` 或整体 multipart 限额；`Service` 的 `MaxSize` 只包裹目标文件 part 的 `limitReader`（`internal/pkg/file/file.go:313-316`），非目标 part 通过 `part.Close()` 被排空（`http.go:106-119`），仍无界读取；HTTP 服务级 `Timeout(0)`（`http.go:94`）且 handler 不设置 deadline，慢速 multipart 上传或慢下载会长期占用连接。上传/下载只调用 `r.Context()`（`http.go:120,157`），未受一元 timeout 保护；上传成功响应才走 `response.EncodeResponse`（`http.go:131-137`）。
   - 现有测试只直接调用 `HTTPUpload`/`HTTPDownload`（`internal/pkg/file/http_test.go:138-396`），没有挂载到 Kratos 服务后的鉴权/限流/超时/超限/i18n 测试。
@@ -361,8 +364,8 @@ WebSocket 握手后失败（HTTP 101 已升级）：
 - `api/todo/v1/todo_http.pb.go`
 - `api/todo/v1/todo_grpc.pb.go`
 - `api/todo/v1/error_reason.proto`
-- `cmd/server/main.go`
-- `cmd/server/providers.go`
+- `cmd/kratos-wsx-layout/main.go`
+- `cmd/kratos-wsx-layout/providers.go`
 - `cmd/openapi-envelope/main.go`
 - `openapi.yaml`
 - `configs/config.yaml`

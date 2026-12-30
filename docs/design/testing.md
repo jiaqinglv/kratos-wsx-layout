@@ -100,7 +100,7 @@
 
 | 行为 | 现有覆盖 | 主要缺口 |
 |---|---|---|
-| HTTP/gRPC CRUD 生命周期 | `test/integration/http_test.go`、`grpc_test.go`、`http_client_test.go` | 不经过 `cmd/server` 装配；`file.HTTPHandler` 未接入 server 集成链 |
+| HTTP/gRPC CRUD 生命周期 | `test/integration/http_test.go`、`grpc_test.go`、`http_client_test.go` | 不经过 `cmd/kratos-wsx-layout` 装配；`file.HTTPHandler` 未接入 server 集成链 |
 | AIP filter/order/pagination | service 单测 + `test/integration/contract_test.go` 的 `TestTodoServiceContractFilterOrderPaginationAndUpdateMask` + SQLite/Postgres 仓库契约 | biz/service 两份 fake 仍各自维护校验/排序逻辑；契约套件未跑在 fake 上，也未跑在 MySQL |
 | 更新掩码与零值更新 | service 单测 + HTTP/gRPC 集成 + 服务/仓库契约 | fake 校验与真实仓库校验仍并存，契约不覆盖所有值组合 |
 | 软删除与状态映射 | data SQLite 单测、HTTP/gRPC 集成、PostgreSQL 仓库契约 | MySQL/其他方言未验证；SQLite 类型宽松仍可能掩盖约束差异 |
@@ -111,7 +111,7 @@
 | 事务 `WithTx`/Ent 与受管 SQL 绑定 | data SQLite 单测 + HTTP 回滚集成 + SQLite/Postgres `runTodoTxContract` | Postgres 事务契约已覆盖基础提交/回滚，未覆盖受管 SQL 并发/隔离级别 |
 | 数据库连接池/驱动/错误映射 | data 单测（fake opener/SQLite） + Postgres 容器契约 | `openSQL` seam 未覆盖真实 MySQL 驱动行为；MySQL 无容器测试 |
 | 认证/限流/Metrics/Tracing | 各包单测 + server 中间件构造测试 | 无生产 `wireApp` 组合测试；集成未启用 auth/限流 |
-| Scheduler/MQ 生命周期 | job/mq 单元测试 | `cmd/server` 装配、停机清理顺序无测试 |
+| Scheduler/MQ 生命周期 | job/mq 单元测试 | `cmd/kratos-wsx-layout` 装配、停机清理顺序无测试 |
 | 手工 DDL 与 Ent schema 一致性 | 集成统一 DDL + SQLite/Postgres schema 断言 | `internal/data` 仍拷贝 DDL；断言未逐字段比对 Ent schema/默认值；MySQL 未覆盖 |
 | 生成代码/文档/配置漂移 | CI `make all` + `git status`、OpenAPI 单测、`check-configmap`/`check-k8s` | 覆盖率门禁排除整个 `cmd/` 与 `ent/schema/`；脚本无单测；文档/i18n 目录无一致性测试 |
 | 文件上传下载与 S3 | `internal/pkg/file/*_test.go`、`internal/pkg/storage/s3_test.go`、`internal/server/file_http_test.go`、`test/integration/minio_containers_test.go` | server Filter 挂载与 MinIO 基本契约已补（容器无 Docker 跳过）；仍未接入生产 server/Wire/conf；无签名/分片/预签名 PUT 验证 |
@@ -124,7 +124,7 @@
 | ID | 严重度 | 状态 | 主题 |
 |---|---|---|---|
 | TEST-01 | 高 | 部分修复 | 覆盖率门禁排除范围过宽，手写启动/装配与 schema 代码不受约束 |
-| TEST-02 | 高 | 未修复 | 集成测试手工装配，未覆盖生产 `cmd/server` providers/Wire/main 与完整配置 |
+| TEST-02 | 高 | 未修复 | 集成测试手工装配，未覆盖生产 `cmd/kratos-wsx-layout` providers/Wire/main 与完整配置 |
 | TEST-03 | 高 | 部分修复 | 真实仓库、biz fake、service fake 三套过滤/排序/校验逻辑分裂，contract test 未覆盖 fake 与全部实现 |
 | TEST-04 | 高 | 部分修复 | 手工 DDL 仍有两份来源，PostgreSQL 契约已补但默认生产数据库路径与 MySQL 覆盖仍不足 |
 | TEST-05 | 中 | 未修复 | 包级全局测试 seam 使测试只能串行，清理路径脆弱，失败会泄漏状态 |
@@ -149,8 +149,8 @@
 - 当前 `coverage.out` 中仍有 325 条 `cmd/` 记录、7 条 `internal/data/ent/schema/` 记录，
   全部在过滤后消失；`cmd/openapi-envelope/main_test.go` 有 401 行测试且由 `make test`
   实际执行，但其覆盖率同样被门禁排除。
-- `cmd/server/providers.go` 有 233 行手写 provider 代码，`cmd/server/wire.go` 有 49 行
-  装配定义，`cmd/server/main.go` 有 156 行入口/配置加载代码，`cmd/server` 下没有任何测试
+- `cmd/kratos-wsx-layout/providers.go` 有 233 行手写 provider 代码，`cmd/kratos-wsx-layout/wire.go` 有 49 行
+  装配定义，`cmd/kratos-wsx-layout/main.go` 有 156 行入口/配置加载代码，`cmd/kratos-wsx-layout` 下没有任何测试
   文件；`internal/data/ent/schema/` 的 schema 代码同样不在门禁内。
 
 **影响**
@@ -163,24 +163,24 @@
 **建议**
 
 把排除规则收窄到确定的生成文件和生成目录（例如 `*.pb.go`、生成的 Ent 文件但保留
-`schema/`、`internal/biz/mocks/`、`wire_gen.go`），保留 `cmd/server/providers.go`、
+`schema/`、`internal/biz/mocks/`、`wire_gen.go`），保留 `cmd/kratos-wsx-layout/providers.go`、
 `main.go`、`cmd/openapi-envelope` 与 `internal/data/ent/schema/` 的覆盖率要求；为
-`cmd/server` 增加 provider/wire smoke 测试，或把 provider 逻辑迁到可单测的包；明确
+`cmd/kratos-wsx-layout` 增加 provider/wire smoke 测试，或把 provider 逻辑迁到可单测的包；明确
 “100% 仅指过滤后的单元测试语句覆盖率”，不要把它当作端到端质量结论。
-### TEST-02 [高] 集成测试手工装配，未覆盖生产 `cmd/server` providers/Wire/main 与完整配置
-**状态**：未修复。集成 harness 仍直接手工构造分层对象，`cmd/server` 仍无测试包。
+### TEST-02 [高] 集成测试手工装配，未覆盖生产 `cmd/kratos-wsx-layout` providers/Wire/main 与完整配置
+**状态**：未修复。集成 harness 仍直接手工构造分层对象，`cmd/kratos-wsx-layout` 仍无测试包。
 
 **证据**
 
 - `test/integration/harness_test.go:72-104` 直接执行 `data.NewData`、
   `biz.NewTodoUsecase(data.NewTodoRepo(d))`、`service.NewTodoService(usecase)`、
-  `server.NewHTTPServer/NewGRPCServer`，并未调用 `wireApp` 或 `cmd/server/providers.go`。
+  `server.NewHTTPServer/NewGRPCServer`，并未调用 `wireApp` 或 `cmd/kratos-wsx-layout/providers.go`。
 - 传入的 `conf.Bootstrap` 只有 `Server`、`Security`、`Idempotency` 三段
   （`harness_test.go:91-101`），认证、限流、Metrics、Tracing、Redis、Scheduler、MQ、
   S3/file 均未启用；测试传入 `noop.NewTracerProvider()`、`nil` exporter、`nil` verifier，
   健康检查只注册了 database 探针（`harness_test.go:102-104`）。
-- `cmd/server` 没有测试包；`cmd/server/wire_gen.go` 的装配/清理顺序、`main.go`
-  （`cmd/server/main.go:43-155`）的配置加载/校验/日志级别热更新链路没有集成测试覆盖。
+- `cmd/kratos-wsx-layout` 没有测试包；`cmd/kratos-wsx-layout/wire_gen.go` 的装配/清理顺序、`main.go`
+  （`cmd/kratos-wsx-layout/main.go:43-155`）的配置加载/校验/日志级别热更新链路没有集成测试覆盖。
   `TestConfigsLoadAndValidate`（`internal/conf/configs_test.go:13-47`）只验证配置
   scan/validate，不验证配置到运行中 server 的装配。
 
@@ -194,7 +194,7 @@ BeforeStop 调用 `server.ShutdownStreams()`、环境变量配置加载等只有
 
 **建议**
 
-增加一个轻量的 `cmd/server` 启动/装配 smoke 测试：用临时 SQLite 配置构造
+增加一个轻量的 `cmd/kratos-wsx-layout` 启动/装配 smoke 测试：用临时 SQLite 配置构造
 `conf.Bootstrap`，调用 `wireApp` 或抽出的 `newAppDependencies`，验证两端服务、共享
 Store、provider 错误分支与 cleanup 顺序；同时为 `newAuthVerifier`、`newHealthChecker`、
 `newScheduler`、`newMQServer`、`newTaskPool`、`newLocker` 增加针对配置组合的单元测试。
@@ -508,7 +508,7 @@ Kratos HTTP 服务并验证 Filter/信封/Range/HEAD/大小限制，但仍未进
 **仍存在**
 
 - 非测试代码中只有 `internal/pkg/file/http.go:50` 定义 `NewHTTPHandler`，没有生产调用方：
-  `internal/server/http.go` 未注册文件路由，`cmd/server/wire.go`/`providers.go` 未提供
+  `internal/server/http.go` 未注册文件路由，`cmd/kratos-wsx-layout/wire.go`/`providers.go` 未提供
   `file.Service` 或 `HTTPHandler`，`conf` 没有 file 配置段。
 - `file.HTTPHandler` 仍只经过 Kratos HTTP Filter 链，不进入一元业务中间件（鉴权、限流、
   幂等、超时与 i18n 错误翻译）；新增 server 测试未启用 `auth.enabled`/限流/超时，也未
@@ -525,7 +525,7 @@ Kratos HTTP 服务并验证 Filter/信封/Range/HEAD/大小限制，但仍未进
 
 **建议**
 
-在 `internal/server` 或 `cmd/server` 增加文件路由装配（或明确提供需显式包装的中间件
+在 `internal/server` 或 `cmd/kratos-wsx-layout` 增加文件路由装配（或明确提供需显式包装的中间件
 helper），并在 `test/integration` 增加基于真实监听端口的文件上传/下载/Range/HEAD/错误
 信封/i18n/鉴权拒绝测试；至少用本地 `LocalStore` 与 `httptest` 假 S3 服务端各跑一条完整
 的 `file.Service` + `HTTPHandler` 链路；补文件请求体总量上限、超时取消与并发上传测试，
@@ -549,7 +549,7 @@ helper），并在 `test/integration` 增加基于真实监听端口的文件上
 **仍存在**
 
 - 认证/限流相关路径与配置校验：`internal/conf/conf.proto:324-355` 的 `S3` 消息仍无
-  `validateS3` 分支，`configs/config*.yaml` 与 `cmd/server/providers.go`/`wire.go` 仍无
+  `validateS3` 分支，`configs/config*.yaml` 与 `cmd/kratos-wsx-layout/providers.go`/`wire.go` 仍无
   S3 配置/provider；`S3Options` 的 `Credentials`/`PathStyle`/`PartSize`/`Concurrency`/
   `Transport` 与配置字段映射无测试，`docs/configuration.md:208-212` 仍说明未装配。
 - MinIO 容器测试仅覆盖基本 CRUD、List 与预签名 GET，未覆盖超过 `PartSize` 的分片上传/
@@ -704,7 +704,7 @@ PostgreSQL 已覆盖仓库基础契约，但服务层 AIP 转换、HTTP/gRPC 生
 - 新增能力：`internal/pkg/{i18n,redirect,file}/*`、`internal/pkg/storage/{s3.go,s3_test.go}`、
   `internal/conf/{conf.proto,validate.go,configs_test.go,validate_test.go,validate_extra_test.go,database_test.go}`、
   `docs/packages/{i18n,redirect,storage,file}.md`、`docs/configuration.md`
-- 启动与服务器：`cmd/server/{main.go,providers.go,wire.go,wire_gen.go}`、
+- 启动与服务器：`cmd/kratos-wsx-layout/{main.go,providers.go,wire.go,wire_gen.go}`、
   `internal/server/{http.go,grpc.go,middleware.go,redirect_test.go,transport_extra_test.go,shutdown_extra_test.go,grpc_health_test.go}`
 - 其他证据：`cmd/openapi-envelope/main_test.go`、
   `internal/pkg/{database/influxdb/public_test.go,lock/lease_test.go,mq/mq_test.go,mq/reliability_test.go,mail/smtp_test.go}`、

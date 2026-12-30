@@ -6,7 +6,7 @@
 - 审查范围：`internal/pkg/storage`（`storage.go`、`s3.go` 及测试）、
   `internal/pkg/file`（`file.go`、`http.go` 及测试）、`internal/conf/conf.proto`
   的 `S3` 配置定义、`configs/` 默认配置、`internal/conf/validate.go`、
-  `internal/data`、`cmd/server` 与 `internal/server` 的装配/路由/中间件/健康检查，
+  `internal/data`、`cmd/kratos-wsx-layout` 与 `internal/server` 的装配/路由/中间件/健康检查，
   以及 `docs/packages/storage.md`、`docs/packages/file.md`、
   `docs/packages.md`、`docs/configuration.md`、`CHANGELOG.md`、`AGENTS.md` 与
   `go.mod`。
@@ -78,7 +78,7 @@
 
 - `internal/conf/conf.proto` 已定义 `S3` 消息并挂到 `Bootstrap.s3`，但注释和
   `docs/configuration.md` 均说明当前仅为预留定义，`configs/config*.yaml` 不含
-  该段，`conf.Validate` 未校验，`internal/data`、`cmd/server`、Wire 和
+  该段，`conf.Validate` 未校验，`internal/data`、`cmd/kratos-wsx-layout`、Wire 和
   `internal/server` 均未创建或注册 `storage`/`file`（`conf.proto:43-44,324-350`；
   `internal/conf/validate.go:13-56,292-307`；`internal/data/data.go:36`；
   `docs/configuration.md:205-213`；`internal/server/http.go:118-135`）。
@@ -90,7 +90,7 @@
 
 | ID | 严重度 | 状态 | 问题 | 核心证据 |
 |---|---|---|---|---|
-| FS-01 | 高 | 未修复 | `storage`/`file` 未接入 data/Wire/路由/配置/健康检查/指标，端到端不可用 | `internal/data/data.go:36`；`cmd/server/providers.go:134-148`；`internal/server/http.go:118-135`；`conf.proto:43-44,324-350` |
+| FS-01 | 高 | 未修复 | `storage`/`file` 未接入 data/Wire/路由/配置/健康检查/指标，端到端不可用 | `internal/data/data.go:36`；`cmd/kratos-wsx-layout/providers.go:134-148`；`internal/server/http.go:118-135`；`conf.proto:43-44,324-350` |
 | FS-02 | 中 | 未修复 | S3 配置仅存 proto 定义，与 `S3Options` 映射/负值/密钥校验及默认配置存在漂移风险 | `internal/conf/conf.proto:324-350`；`internal/conf/validate.go:13-56`；`internal/pkg/storage/s3.go:93-132`；`configs/` 无 `s3` 段 |
 | FS-03 | 中 | 未修复 | `HTTPHandler` 作为标准 handler 直接注册，绕过鉴权/限流/幂等/超时/i18n/观测与停机跟踪 | `internal/pkg/file/http.go:95-181`；`internal/server/http.go:94-99,141-144`；`internal/server/middleware.go:119-149,202-212` |
 | FS-04 | 中 | 未修复 | `Content-Type` 完全信任客户端声明/扩展名，无魔数或内容扫描；`Inline` 下载存在同源内容渲染风险 | `internal/pkg/file/http.go:120-125,164-170`；`internal/pkg/file/file.go:206-224,283-292` |
@@ -113,7 +113,7 @@
 - 状态：未修复
 - 证据：`internal/data/data.go:36` 的 `ProviderSet` 仅注册 `NewData`、
   `NewTodoRepo`，`Data` 结构没有对象存储客户端或配置字段；
-  `cmd/server/providers.go:134-148` 的健康探针仅包含 `database` 与可选 `redis`，
+  `cmd/kratos-wsx-layout/providers.go:134-148` 的健康探针仅包含 `database` 与可选 `redis`，
   Wire provider 中没有 `file.Service`/`file.HTTPHandler`；`internal/server/http.go:
   118-135` 只注册 Todo HTTP 服务、`/metrics` 与基础设施端点；`conf.proto:43-44,
   324-350` 的 `Bootstrap.s3` 未被 `configs/config.yaml`、`config.*.yaml` 或
@@ -428,7 +428,7 @@
   错误）；S3 重试、分片 abort 依赖 SDK 日志，`Put`/`Get`/`List` 无耗时、
   字节数、重试次数与失败分类指标（`s3.go:158-181,401-447`）；
   `HTTPHandler.Download` 非 Seek 分支忽略 `io.Copy` 错误
-  （`http.go:180`），无法区分客户端断连与存储读错；`cmd/server/providers.go:
+  （`http.go:180`），无法区分客户端断连与存储读错；`cmd/kratos-wsx-layout/providers.go:
   134-148` 的健康检查没有对象存储探针，`internal/conf/validate.go:13-56`
   也没有启动阶段连通性/桶检查。
 - 影响：线上无法量化上传/下载吞吐、超限拒绝、S3 重试/限流/权限失败、
@@ -498,7 +498,7 @@
 - 测试：`internal/pkg/storage/*_test.go`、`internal/pkg/file/*_test.go`
 - 配置与校验：`internal/conf/conf.proto`、`internal/conf/validate.go`、
   `configs/config*.yaml`、`docs/configuration.md`
-- 装配与路由：`internal/data/data.go`、`cmd/server/providers.go`、
+- 装配与路由：`internal/data/data.go`、`cmd/kratos-wsx-layout/providers.go`、
   `internal/server/http.go`、`internal/server/middleware.go`
 - 文档与依赖：`docs/packages/storage.md`、`docs/packages/file.md`、
   `docs/packages.md`、`CHANGELOG.md`、`AGENTS.md`、`go.mod`

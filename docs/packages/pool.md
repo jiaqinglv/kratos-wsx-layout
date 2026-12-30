@@ -172,7 +172,7 @@ p.Tune(200)
 
 ## 项目集成
 
-### `cmd/server/providers.go` 中的创建与清理
+### `cmd/kratos-wsx-layout/providers.go` 中的创建与清理
 
 `newTaskPool(c *conf.Pool, logger *slog.Logger)` 从配置构造池：
 

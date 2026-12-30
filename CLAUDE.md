@@ -207,16 +207,29 @@ go test -tags=integration ./test/integration/...
 - 依赖在 `go.mod` 中使用伪版本固定（wsx 模块路径未带 `/v2`，Go 模块校验不接受
   直接引用 v2 tag）；wsx 发布合规版本后可替换为正式版本。
 - `internal/server/ws.go` 的 `NewWSServer` 将 `ws.Server` 适配为 Kratos
-  `transport.Server`；`NewHTTPServerWithStore` 通过 `wsx/adapters/kratos` 将升级
-  入口注册到 `ws.path`（默认 `/ws`）。对外监听与 TLS 由 Kratos HTTP 承担，
-  `ws.addr` 只用于 wsx 内部生命周期监听（默认 `127.0.0.1:0`）。
-- 认证复用 `auth.Verifier` 校验 wsx AUTH 帧内的 token；`ws.default_accept_auth`
-  仅用于本地开发（dev/test 配置为 true，生产保持 false）。
-- `echoWSBinary` / `echoWSText` 是示例业务回调，实际项目按需替换；`ws.path`
-  会被 `streamLifecycleFilter` 纳入长连接停机跟踪，`ShutdownStreams` 后拒绝新升级。
+  `transport.Server`；`NewHTTPServerWithStore` 通过 `wsx/adapters/kratos` 经
+  `srv.Handle` 将升级入口注册到 `ws.path`（默认 `/ws`），因此只经过 HTTP filter
+  链，不经过 Kratos 一元 service middleware（鉴权/限流/幂等/超时/慢日志/统一
+  响应信封）。对外监听由 Kratos HTTP 承担；仓库内未配置 TLS，生产 TLS 需在
+  Ingress/网关终止。`ws.addr` 是 wsx 内部回环监听地址（必须为 `localhost` 或
+  回环 IP，默认 `127.0.0.1:0`；wsx 会在该地址绑定完整 HTTP handler，严禁对外
+  暴露）。
+- 认证复用 `auth.Verifier` 校验 wsx AUTH 帧内的 token，成功后用
+  `Principal.Subject` 设置客户端名（`ReName`）；`ws.default_accept_auth` 仅用于
+  本地开发（dev/test 为 true、生产保持 false），`auth.enabled=true` 时必须为
+  false：启动校验会拒绝该组合，且 `NewWSServer` 在 auth 启用时忽略该值；连接
+  存活期间不会重新校验令牌过期/撤销。
+- `echoWSBinary` / `echoWSText` 是示例业务回调，实际项目按需替换；`ws.path` 被
+  `streamLifecycleFilter` 纳入停机拒绝：`ShutdownStreams` 后新的 `/ws` 请求/升级
+  返回 503，但过滤器只覆盖升级请求处理器生命周期，已建立的 wsx 连接只由
+  `WSServer.Stop`/`ws.Server.Stop` 关闭。
 - 配置定义见 `internal/conf/conf.proto` 的 `WS` 与 `configs/config*.yaml`，字段说明
-  见 `docs/configuration.md`；单元测试 `internal/server/ws_test.go` 覆盖回显、
-  AUTH 与路由，connect 客户端示例可参考该文件。
+  见 `docs/configuration.md`；完整架构、认证流程、示例与常见问题见 `docs/wsx.md`；
+  单元测试 `internal/server/ws_test.go` 与 `internal/server/ws_edge_test.go` 覆盖
+  回显、AUTH（含真实客户端拒绝/接受）、自定义路径、Origin、停机 503、Stop 关闭
+  连接与生命周期幂等，端到端集成测试见 `test/integration/ws_test.go`
+  （`make test-integration`）；connect 客户端示例可参考 `ws_test.go`，可运行示例
+  位于 `example/echo-server` 与 `example/echo-client`。
 
 ## 生成与生成文件
 
@@ -232,8 +245,9 @@ go test -tags=integration ./test/integration/...
 `buf lint`、`go vet`、`make lint-openapi` 与 golangci-lint 均在 CI 中运行。
 
 详细文档索引：`docs/packages.md`（各内部包 API 与示例）、
-`docs/configuration.md`（配置项与运行时）、`docs/database-orm.md`（ORM 选型）、
-`docs/design-review.md`（设计审查）和 `docs/gap-analysis.md`（缺失能力清单）。
+`docs/configuration.md`（配置项与运行时）、`docs/wsx.md`（wsx WebSocket 集成）、
+`docs/database-orm.md`（ORM 选型）、`docs/design-review.md`（设计审查）和
+`docs/gap-analysis.md`（缺失能力清单）。
 
 ## 命名与错误原因
 

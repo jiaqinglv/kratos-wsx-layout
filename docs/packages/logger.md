@@ -223,7 +223,7 @@ defer closeFn()
 
 ## 项目集成
 
-- `cmd/server/main.go`：根据 `conf.Bootstrap.Log` 组装 `logger.Options`，`Writer` 固定 `os.Stdout`；仅当 `file.Path != ""` 构造 `FileOptions`，仅当 `remote.Enabled && remote.Endpoint != ""` 构造 `RemoteOptions`；调用 `logger.Build` 并 `defer closeLogger()`。随后 `With` 注入 `service.id`、`service.name`、`service.version`、`service.env`，调用 Kratos `log.SetDefault(loggerInstance)`。通过 `c.Watch("log.level", ...)` 在配置变更时调用 `logger.SetLevel(levelVar, level)` 并记录 `"log level reloaded"`。
+- `cmd/kratos-wsx-layout/main.go`：根据 `conf.Bootstrap.Log` 组装 `logger.Options`，`Writer` 固定 `os.Stdout`；仅当 `file.Path != ""` 构造 `FileOptions`，仅当 `remote.Enabled && remote.Endpoint != ""` 构造 `RemoteOptions`；调用 `logger.Build` 并 `defer closeLogger()`。随后 `With` 注入 `service.id`、`service.name`、`service.version`、`service.env`，调用 Kratos `log.SetDefault(loggerInstance)`。通过 `c.Watch("log.level", ...)` 在配置变更时调用 `logger.SetLevel(levelVar, level)` 并记录 `"log level reloaded"`。
 - `internal/server/middleware.go`：在中间件链中位于 metrics 之后、Request-ID 之前安装 `applogger.SlowThreshold(logger, bc.GetLog().GetSlowThreshold().AsDuration())`；此时 Request-ID 尚未由 `security.RequestIDMiddleware` 写入，但请求级 ID 可能由内层 context carrier 写入并可在日志时读取。`recovery.Recovery` 使用同一 logger。
 - 日志默认配置见 `configs/config.yaml` 的 `log` 段（默认 text、`redact: true`、`sample_ratio: 0`、`slow_threshold: 0.5s`、文件路径为空、远程默认关闭），生产覆盖 `configs/config.prod.yaml` 改为 JSON。
 - `internal/pkg/pool`、`internal/job`、`internal/pkg/mq`、`internal/server/http.go` panic 恢复等均接收并复用共享 `*slog.Logger`。

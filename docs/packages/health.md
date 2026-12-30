@@ -239,7 +239,7 @@ func (c *Checker) WaitReady(ctx context.Context, timeout time.Duration) error
 
 ## 项目集成
 
-### 组装（`cmd/server/providers.go`）
+### 组装（`cmd/kratos-wsx-layout/providers.go`）
 
 `newHealthChecker(d *data.Data)` 注册必选探针 `database`（`d.PingDatabase`），
 仅当 `d.Redis() != nil` 时追加 `redis` 探针（`d.PingRedis`）；Wire 将同一个

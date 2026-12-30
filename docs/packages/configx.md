@@ -313,7 +313,7 @@ export KRATOS_LOG_REMOTE_HEADERS='{"X-Env":"prod"}'  # -> JSON 对象
 
 ## 项目集成
 
-- **`cmd/server/main.go`**：`-env` 默认取 `APP_ENV`，经 `NormalizeEnv` 归一化；
+- **`cmd/kratos-wsx-layout/main.go`**：`-env` 默认取 `APP_ENV`，经 `NormalizeEnv` 归一化；
   `Sources(flagconf, appEnv)` 生成文件源；`WithEnvPriority(sources, "KRATOS")`
   保证环境变量最高优先级；通过 `config.WithResolver(configx.Resolver)` 注册
   解析器；`Load` → `Scan` 到 `conf.Bootstrap` → `conf.Validate`。

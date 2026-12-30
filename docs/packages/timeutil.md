@@ -115,7 +115,7 @@ location, err = timeutil.LoadLocation("Asia/Shanghai") // 依赖系统/内嵌 tz
 
 - `LoadLocation` 去除首尾空白；空名称返回 `ErrEmptyLocation`。
 - `"utc"`/`"local"` 大小写不敏感匹配；其他名称交给 `time.LoadLocation`，非法名称返回原始错误。
-- 在精简容器镜像中解析 IANA 时区需要系统安装 tzdata，或在 `main` 中 blank import `time/tzdata`（本项目 `cmd/server/providers.go` 已引入）。
+- 在精简容器镜像中解析 IANA 时区需要系统安装 tzdata，或在 `main` 中 blank import `time/tzdata`（本项目 `cmd/kratos-wsx-layout/providers.go` 已引入）。
 - `InLocation` 在 `LoadLocation` 失败时返回错误，不返回半转换的时间；成功时保留时间瞬间并改变时区表示。
 
 ### 无时区时间方案

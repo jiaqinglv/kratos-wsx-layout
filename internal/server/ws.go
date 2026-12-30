@@ -8,14 +8,15 @@ import (
 	"net/http"
 	"strings"
 
-	"kratos-wsx-layout/internal/conf"
-	"kratos-wsx-layout/internal/pkg/auth"
 	ws "github.com/jiaqinglv/wsx"
 	kratosadapter "github.com/jiaqinglv/wsx/adapters/kratos"
+	"kratos-wsx-layout/internal/conf"
+	"kratos-wsx-layout/internal/pkg/auth"
 )
 
 // WSServer 封装 wsx Server 的生命周期与 Kratos HTTP 升级路由。
-// 对外监听、TLS 由 Kratos HTTP 承担；wsx 自身仅绑定内部回环端口用于生命周期管理。
+// 对外监听由 Kratos HTTP 承担（TLS 通常由前置 Ingress/网关终止）；wsx 自身
+// 绑定回环地址（默认 127.0.0.1:0）用于生命周期管理，严禁对外暴露该端口。
 type WSServer struct {
 	server *ws.Server
 	path   string
@@ -28,6 +29,11 @@ func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 	if !cfg.GetEnabled() {
 		return &WSServer{}, nil
 	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	// 默认放行仅用于未启用 auth 的本地开发环境；auth.enabled=true 时始终校验 token。
+	defaultAccept := cfg.GetDefaultAcceptAuth() && !bc.GetAuth().GetEnabled()
 	path := cfg.GetPath()
 	if path == "" {
 		path = "/ws"
@@ -49,10 +55,10 @@ func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 		WriteTimeoutSeconds:  int(cfg.GetWriteTimeoutSeconds()),
 		AuthTimeoutSeconds:   int(cfg.GetAuthTimeoutSeconds()),
 		AllowAllOrigins:      cfg.GetAllowAllOrigins(),
-		DefaultAcceptAuth:    cfg.GetDefaultAcceptAuth(),
+		DefaultAcceptAuth:    defaultAccept,
 	}
 	srv, err := ws.NewServer(context.Background(), wsCfg, logger, func(s *ws.Server) {
-		s.OnAuth = newWSAuthHandler(cfg.GetDefaultAcceptAuth(), verifier)
+		s.OnAuth = newWSAuthHandler(defaultAccept, verifier)
 		s.OnBinaryMessage = echoWSBinary
 		s.OnTextMessage = echoWSText
 		s.OnClosed = func(c *ws.Client) error {
@@ -132,8 +138,12 @@ func newWSAuthHandler(defaultAccept bool, verifier auth.Verifier) func(*ws.Clien
 		if strings.TrimSpace(msg.Token) == "" || verifier == nil {
 			return errors.New("ws: invalid token")
 		}
-		if _, err := verifier.Verify(context.Background(), msg.Token); err != nil {
+		principal, err := verifier.Verify(context.Background(), msg.Token)
+		if err != nil {
 			return fmt.Errorf("ws: verify token: %w", err)
+		}
+		if principal != nil && principal.Subject != "" {
+			_ = c.ReName(principal.Subject)
 		}
 		c.SetAuth(true)
 		return nil

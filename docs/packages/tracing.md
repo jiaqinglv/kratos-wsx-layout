@@ -11,7 +11,7 @@
 - 设置 OTel 全局 `TracerProvider` 与全局文本传播器（TraceContext + Baggage）；
 - 返回 `*sdktrace.TracerProvider` 供调用方在停机时关闭并刷新 Span。
 
-职责边界：不负责服务端/客户端中间件装配（由 `internal/server` 使用 Kratos contrib tracing 中间件并显式注入 Provider），不负责日志 Trace 属性提取（由 `logger` 使用 Kratos `TraceAttrs` extractor），不管理配置与启停开关（由 `cmd/server/providers.go` 根据 `tracing.enabled` 决定是否调用 `New`）。包本身不保存全局关闭函数。
+职责边界：不负责服务端/客户端中间件装配（由 `internal/server` 使用 Kratos contrib tracing 中间件并显式注入 Provider），不负责日志 Trace 属性提取（由 `logger` 使用 Kratos `TraceAttrs` extractor），不管理配置与启停开关（由 `cmd/kratos-wsx-layout/providers.go` 根据 `tracing.enabled` 决定是否调用 `New`）。包本身不保存全局关闭函数。
 
 ## 配置/选项表
 
@@ -111,7 +111,7 @@ defer span.End()
 ### 资源关闭与生命周期
 
 - `New` 成功返回后，关闭责任完全在调用方：必须调用 `tp.Shutdown(ctx)`（推荐带超时）以停止 Batcher、刷新缓冲 Span 并关闭 exporter 连接。包内不注册清理函数，也不提供幂等包装。
-- 调用方应在服务退出路径中执行关闭；`cmd/server/providers.go` 的 `newTracerProvider` 生成 cleanup，在 `context.WithTimeout(context.Background(), 5*time.Second)` 内调用 `tp.Shutdown`，失败时用共享 logger 记录 `"tracer provider shutdown incomplete"` 警告但不阻断停机。
+- 调用方应在服务退出路径中执行关闭；`cmd/kratos-wsx-layout/providers.go` 的 `newTracerProvider` 生成 cleanup，在 `context.WithTimeout(context.Background(), 5*time.Second)` 内调用 `tp.Shutdown`，失败时用共享 logger 记录 `"tracer provider shutdown incomplete"` 警告但不阻断停机。
 - `New` 一旦成功即修改进程级全局 TracerProvider 与 Propagator；多次调用会覆盖前一次全局设置，但各 Provider 相互独立，旧 Provider 不会自动关闭。
 - 未启用 tracing 时（`tracing.enabled=false`），`newTracerProvider` 返回 `noop.NewTracerProvider()` 与空 cleanup，不调用 `tracing.New`，不会创建 exporter goroutine 或改全局传播器；此时服务端中间件仍可安装，但 Span 为 noop。
 - 并发：`TracerProvider`、Batcher、全局 OTel 注册表本身线程安全；应用层并发使用 `otel.Tracer`/注入的 Tracer 无需额外加锁。`New` 不应在运行期频繁调用；测试中包内变量 `newExporter` 替换不是并发安全的，仅限串行测试使用。
@@ -124,9 +124,9 @@ defer span.End()
 
 ## 项目集成
 
-- `cmd/server/providers.go`：`newTracerProvider(c *conf.Tracing, logger *slog.Logger) (trace.TracerProvider, func(), error)`。禁用时返回 noop Provider；启用时以 `Name`、`Version`（构建 ldflags 注入）和配置的 `Endpoint`、`Insecure`、`SampleRatio` 调用 `tracing.New`，并包装 5 秒超时的 Shutdown cleanup。
+- `cmd/kratos-wsx-layout/providers.go`：`newTracerProvider(c *conf.Tracing, logger *slog.Logger) (trace.TracerProvider, func(), error)`。禁用时返回 noop Provider；启用时以 `Name`、`Version`（构建 ldflags 注入）和配置的 `Endpoint`、`Insecure`、`SampleRatio` 调用 `tracing.New`，并包装 5 秒超时的 Shutdown cleanup。
 - `internal/server/middleware.go`：中间件链在超时中间件之后安装 `tracing.Server(tracing.WithTracerProvider(tracerProvider))`，随后是 `traceIDMiddleware()` 将上下文中 trace 信息写入 consts；HTTP、gRPC 一元、gRPC/HTTP 流式服务和 `internal/server/stream.go` 均复用同一 `tracerProvider`。
-- `internal/job/scheduler.go`：通过 `job.SchedulerOptions.TracerProvider` 接收 Provider；Wire 在 `cmd/server/wire.go` 中装配（`newTracerProvider`）。运行 Span 包含 `job.name` 属性，并配合指标（若注入 MeterProvider）记录任务执行。
+- `internal/job/scheduler.go`：通过 `job.SchedulerOptions.TracerProvider` 接收 Provider；Wire 在 `cmd/kratos-wsx-layout/wire.go` 中装配（`newTracerProvider`）。运行 Span 包含 `job.name` 属性，并配合指标（若注入 MeterProvider）记录任务执行。
 - `internal/pkg/mq`：生产者/消费者 Span 通过全局 `otel` API 创建，使用 `tracing.New` 设置的全局 TracerProvider 与 Propagator；测试中会自行设置 propagator 验证 traceparent 注入与提取。
 - 配置：`internal/conf/conf.proto` 的 `Tracing` 消息字段 `enabled`、`endpoint`、`insecure`、`sample_ratio`；`configs/config.yaml` 默认禁用、`endpoint: ${TRACING_ENDPOINT:127.0.0.1:4317}`、`insecure: true`、`sample_ratio: 1.0`；`configs/config.prod.yaml` 启用、`insecure: false`、`sample_ratio: 0.1`。启动校验见 `internal/conf/validate.go` 的 `validateTracing`。
 - HTTP/TCP 基础设施端点（`/metrics`、`/healthz` 等）位于 Kratos 中间件之外，不受 tracing 中间件影响。

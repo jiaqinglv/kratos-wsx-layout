@@ -242,7 +242,7 @@ err = sms.Send(ctx, mail.SMSMessage{To: "13800000000", Content: "验证码 12345
 
 ## 集成
 
-- 当前仓库内没有业务代码直接引用该包；可在 `biz` 用例中面向 `mail.Sender` / `mail.SMSSender` 接口编程，并在 `cmd/server/providers.go` 中构造具体发送器注入，便于测试替换。
+- 当前仓库内没有业务代码直接引用该包；可在 `biz` 用例中面向 `mail.Sender` / `mail.SMSSender` 接口编程，并在 `cmd/kratos-wsx-layout/providers.go` 中构造具体发送器注入，便于测试替换。
 - 邮件发送器可配置 `TLSMode: mail.TLSRequired` 并设置环境变量密码占位符；不要把真实密码写入 `configs/` 或日志。发送失败时错误信息可能包含服务器状态，记录日志前应评估敏感信息。
 - 短信发送器适合作为通用网关适配层，不同供应商的鉴权头可通过 `headers` 传入；请求体固定为 `{"to","content"}`，若供应商协议不同需另行封装 `SMSSender` 实现。
 - 可用 `verify.Manager` 生成验证码后调用邮件或短信发送器，二者均通过 `context.Context` 控制超时取消。

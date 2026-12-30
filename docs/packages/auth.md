@@ -291,7 +291,7 @@ ok = auth.VerifyPassword(hash, "s3cret")
 
 ## 集成
 
-- `cmd/server/providers.go` 的 `newAuthVerifier` 根据 `conf.Auth` 构建校验器：认证关闭时返回空 `auth.Chain{}`；开启时按 **JWT → Session（可选）→ OAuth2（可选）** 的顺序追加到 `auth.Chain`。因此同一 Token 会先尝试 JWT，再 Session，最后 OAuth2；若 OAuth2 不可用而 JWT/Session 已匹配成功，不会触发不可用错误。
+- `cmd/kratos-wsx-layout/providers.go` 的 `newAuthVerifier` 根据 `conf.Auth` 构建校验器：认证关闭时返回空 `auth.Chain{}`；开启时按 **JWT → Session（可选）→ OAuth2（可选）** 的顺序追加到 `auth.Chain`。因此同一 Token 会先尝试 JWT，再 Session，最后 OAuth2；若 OAuth2 不可用而 JWT/Session 已匹配成功，不会触发不可用错误。
 - `internal/server/middleware.go` 的 `unaryMiddlewares` 在限流之后、幂等之前装配 `auth.Server`，传入配置的 `whitelist` 与 `verifier`；HTTP 一元/流式路由与 gRPC 一元 RPC 共用该中间件链。健康检查、文档、metrics 等端点若需要免鉴权，依赖白名单配置（项目默认白名单已包含）。
 - `internal/server/stream.go` 的 `streamServerInterceptor` 在流式 RPC 的最终处理器处显式调用 `auth.StreamServer`，在此之前执行 recovery、tracing、metrics、慢日志、Request-ID、metadata 与限流等流中间件；每条消息的 `protovalidate` 校验在包装后的流上完成。该装配同时覆盖 gRPC 流式 RPC；HTTP 流式接口沿用 HTTP 服务的一元中间件链（超时中间件对已知流式 operation 跳过）。
 - `internal/pkg/consts` 提供 `WithUserID`/`WithTenantID`/`WithUserRoles` 等常量键读写函数，供日志、响应与下游中间件读取身份。

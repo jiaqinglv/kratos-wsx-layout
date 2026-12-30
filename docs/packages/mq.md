@@ -10,7 +10,7 @@
   退订、trace 传播。
 - `Consumer` 实现 Kratos `transport.Server`，封装订阅、并发消费、指数退避重试、
   死信投递与重试告警、按主题作用域的幂等去重、leader 等待接管、panic 恢复、
-  优雅停止与 OTel trace 透传；默认作为额外 `transport.Server` 接入 `cmd/server`。
+  优雅停止与 OTel trace 透传；默认作为额外 `transport.Server` 接入 `cmd/kratos-wsx-layout`。
 
 该包用于开发、测试和作为生产 Broker 适配器的参考实现；本身不提供持久化、ACK、
 消费位点或跨进程投递。
@@ -298,16 +298,16 @@ _ = consumer.Subscribe("dead-letter", func(ctx context.Context, msg mq.Message) 
 
 ## 集成
 
-### `cmd/server` 装配
+### `cmd/kratos-wsx-layout` 装配
 
-- `cmd/server/providers.go` 的 `newMQServer(c *conf.MQ, logger)`：
+- `cmd/kratos-wsx-layout/providers.go` 的 `newMQServer(c *conf.MQ, logger)`：
   - 固定创建 `mq.NewMemoryBroker()`。
   - 用配置项 `Concurrency`、`MaxRetries`、`RetryBackoff`、`DeadLetterTopic` 和
     `logger` 创建 `mq.NewConsumer`（`DedupeTTL` 使用默认 5m）。
   - `enabled=true` 时订阅示例主题 `todo.events` 并记录日志；订阅失败会关闭 broker
     并返回错误。
   - 返回 cleanup 函数关闭 broker，由 Wire 生命周期管理。
-- `cmd/server/main.go` 的 `newApp` 将 `*mq.Consumer` 与其他 `transport.Server`
+- `cmd/kratos-wsx-layout/main.go` 的 `newApp` 将 `*mq.Consumer` 与其他 `transport.Server`
   （HTTP、gRPC、job 调度器）一起传给 `kratos.Server(...)`。Kratos 启动时调用
   `Start`，停机时在 `StopTimeout` 内调用 `Stop`，优雅停止并等待在途消费结束，
   超时则取消处理上下文。

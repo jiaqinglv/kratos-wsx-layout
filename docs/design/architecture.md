@@ -2,12 +2,12 @@
 
 > 审查对象：`仓库根`（当前工作树，基于 `965c738`；工作树包含后续未提交修复批次，状态与行号按当前工作区核对）。
 > 审查日期：2026-12-20。
-> 范围：项目结构、分层依赖方向、包边界与职责、`cmd/server` Wire 装配、`internal/pkg` 规模与拆分、`internal/data` 与业务层关系、新增 `redirect`/`storage(S3)/file` 模块的位置与依赖方向、预留 S3 配置、生成物边界，以及新增资源/新传输/新存储的可扩展性。本文只记录设计问题与取舍，不重复 `docs/configuration.md`、`docs/packages.md`、`docs/database-orm.md` 与 `docs/gap-analysis.md` 已有事实清单。
+> 范围：项目结构、分层依赖方向、包边界与职责、`cmd/kratos-wsx-layout` Wire 装配、`internal/pkg` 规模与拆分、`internal/data` 与业务层关系、新增 `redirect`/`storage(S3)/file` 模块的位置与依赖方向、预留 S3 配置、生成物边界，以及新增资源/新传输/新存储的可扩展性。本文只记录设计问题与取舍，不重复 `docs/configuration.md`、`docs/packages.md`、`docs/database-orm.md` 与 `docs/gap-analysis.md` 已有事实清单。
 > 状态口径：以基线 `965c738` + 当前未提交修复工作树为准；`已修复`/`部分修复`/`未修复` 均指对应问题的设计缺陷是否仍在，历史 ID 不删除。
 
 ## 1. 现状与设计意图
 
-主链路为 Protobuf DTO → `internal/server`（HTTP/gRPC、中间件、文档、流治理）→ `internal/service`（DTO↔DO、AIP 解析、请求边界校验）→ `internal/biz`（DO、用例、仓库接口、领域过滤/分页）→ `internal/data`（仓库实现、Ent/Redis/Snowflake、事务）→ PostgreSQL/MySQL/SQLite + Redis。`internal/job` 调度器与 `internal/pkg/mq.Consumer` 都实现 `transport.Server`，由 `cmd/server/main.go` 的 `kratos.App` 托管。新增的 `internal/pkg/redirect`、`internal/pkg/storage`（`LocalStore` + `S3Store`）与 `internal/pkg/file`（`Service` + `HTTPHandler`）尚未进入主链路装配；其中 `redirect` 通过 `Redirector` 结构化接口与 `errs`/`i18n`/`response` 协作，`file`/`storage` 及预留 `S3` 配置的装配与分层问题见 ARCH-12、ARCH-13。
+主链路为 Protobuf DTO → `internal/server`（HTTP/gRPC、中间件、文档、流治理）→ `internal/service`（DTO↔DO、AIP 解析、请求边界校验）→ `internal/biz`（DO、用例、仓库接口、领域过滤/分页）→ `internal/data`（仓库实现、Ent/Redis/Snowflake、事务）→ PostgreSQL/MySQL/SQLite + Redis。`internal/job` 调度器与 `internal/pkg/mq.Consumer` 都实现 `transport.Server`，由 `cmd/kratos-wsx-layout/main.go` 的 `kratos.App` 托管。新增的 `internal/pkg/redirect`、`internal/pkg/storage`（`LocalStore` + `S3Store`）与 `internal/pkg/file`（`Service` + `HTTPHandler`）尚未进入主链路装配；其中 `redirect` 通过 `Redirector` 结构化接口与 `errs`/`i18n`/`response` 协作，`file`/`storage` 及预留 `S3` 配置的装配与分层问题见 ARCH-12、ARCH-13。
 
 ### 1.1 做得好的部分
 
@@ -28,7 +28,7 @@
 | `internal/server` | 1,065 | HTTP/gRPC/中间件/流治理/健康/文档 |
 | `internal/service` | 690 | `todo.go` 369 行 + `filter.go` 315 行 |
 | `internal/biz` | 553 | `todo.go` 425 行 |
-| `cmd/server` | 544 | `main.go`、`providers.go`、`wire*.go` |
+| `cmd/kratos-wsx-layout` | 544 | `main.go`、`providers.go`、`wire*.go` |
 
 统计口径：`find ... -name '*.go' ! -name '*_test.go'`（未排除生成文件）；包数为 `go list ./internal/pkg/...`。新增模块中 `internal/pkg/file` 685 行、`internal/pkg/storage` 1,125 行（其中 `s3.go` 480 行）、`internal/pkg/redirect` 115 行。依赖面：`go.mod` 43 项直接、106 项间接依赖（较旧快照新增 `github.com/minio/minio-go/v7` 直接依赖，`golang.org/x/text` 由间接转为直接），`go.sum` 473 行，`go list -m all` 485 个模块；`docs/packages/` 32 篇 8,737 行（`docs/packages.md` 848 行）。数字本身不是问题，但反映模板需要收敛的维护面。
 
@@ -37,11 +37,11 @@
 | ID | 严重度 | 状态 | 问题 | 核心证据 |
 |---|---|---|---|---|
 | ARCH-01 | 高 | 未修复 | 传输层与流式治理硬编码 Todo，新增资源/流式接口需跨处修改 | `internal/server/http.go:31-58,118,139-144`、`grpc.go:20-47,69`、`middleware.go:153-160` |
-| ARCH-02 | 高 | 未修复 | `cmd/server` 组合根耦合 Todo 与内存 MQ，扩展需改全局 provider | `cmd/server/providers.go:134-232`、`internal/job/todo.go:16` |
+| ARCH-02 | 高 | 未修复 | `cmd/kratos-wsx-layout` 组合根耦合 Todo 与内存 MQ，扩展需改全局 provider | `cmd/kratos-wsx-layout/providers.go:134-232`、`internal/job/todo.go:16` |
 | ARCH-03 | 中 | 未修复 | 事务接缝止于 `*data.Data`，biz 无法编排跨仓库事务 | `internal/data/data.go:301-385`、`internal/biz/todo.go:299-306` |
 | ARCH-04 | 中 | 未修复 | 过滤/排序契约与 Todo 绑定，语义在 biz/service/data 三处重复 | `internal/biz/todo.go:82-359`、`internal/service/filter.go:20-315`、`internal/data/todo.go:165-349` |
 | ARCH-05 | 中 | 未修复 | service/server 依赖具体用例/服务类型，测试与替换接缝跨层泄漏 | `internal/service/todo.go:23-32`、`internal/server/http.go:31-58`、`grpc.go:20-47` |
-| ARCH-06 | 中 | 未修复 | `internal/pkg` 体量大，多个包未装配、配置被校验却无运行时实现 | 包统计、`internal/conf/validate.go:203-261`、`cmd/server/wire.go:22-48` |
+| ARCH-06 | 中 | 未修复 | `internal/pkg` 体量大，多个包未装配、配置被校验却无运行时实现 | 包统计、`internal/conf/validate.go:203-261`、`cmd/kratos-wsx-layout/wire.go:22-48` |
 | ARCH-07 | 中 | 未修复 | `Data` 暴露多种存储原语，双事务适配、双 Redis 抽象与驱动能力漂移 | `internal/data/data.go:38-48,144-164,253-299,387-402` |
 | ARCH-08 | 中 | 未修复 | 流式治理有进程级全局停机状态；流校验职责分散且传输间不一致 | `internal/server/shutdown.go:101-112`、`http.go:139-144`、`stream.go:70-101` |
 | ARCH-09 | 低 | 部分修复 | PO 写入转换已单点化、错误映射已补枚举/`dberr`/网络分类；序列化/死锁与真实 PG 错误仍缺 | `internal/data/todo.go:32-74,99-131,386-431`、`api/todo/v1/error_reason.proto:10-16` |
@@ -72,16 +72,16 @@
 - 从 proto FileDescriptorSet/生成代码派生流式路由集合（复用 `cmd/openapi-envelope` 的 descriptor 解析思路），删除手写路径表。
 - 在生成器/构建期校验静态路径先于变量路径的冲突，而非只靠注释。
 
-### ARCH-02 `cmd/server` 组合根混入领域与存储实现选择（高，未修复）
+### ARCH-02 `cmd/kratos-wsx-layout` 组合根混入领域与存储实现选择（高，未修复）
 
 **证据**：
 
-- 健康探针在组合根写死数据库/Redis 两个探针（`cmd/server/providers.go:134-146`）。
-- 调度器 provider 直接依赖 `*biz.TodoUsecase` 并调用 Todo 专属注册函数（`cmd/server/providers.go:167-206`，尤其 `:170,201`）。
+- 健康探针在组合根写死数据库/Redis 两个探针（`cmd/kratos-wsx-layout/providers.go:134-146`）。
+- 调度器 provider 直接依赖 `*biz.TodoUsecase` 并调用 Todo 专属注册函数（`cmd/kratos-wsx-layout/providers.go:167-206`，尤其 `:170,201`）。
 - 通用调度包内也含 Todo 专属文件（`internal/job/todo.go:16` 接收 `*biz.TodoUsecase`）。
-- MQ provider 总是创建内存 Broker 并订阅硬编码 `todo.events`，不按 `conf.MQ.Kind` 选择适配器（`cmd/server/providers.go:208-232`，`:209,218`），而 `internal/conf/validate.go:263-277` 只允许 `memory`。
-- 顶层 `wire.Build` 把四层 ProviderSet 与十余个全局 provider 混列（`cmd/server/wire.go:22-48`）。
-- 锁 `kind` 校验在 `conf.Validate` 与 `newLocker` 各实现一次（`internal/conf/validate.go:233-261` 与 `cmd/server/providers.go:153-165`）。
+- MQ provider 总是创建内存 Broker 并订阅硬编码 `todo.events`，不按 `conf.MQ.Kind` 选择适配器（`cmd/kratos-wsx-layout/providers.go:208-232`，`:209,218`），而 `internal/conf/validate.go:263-277` 只允许 `memory`。
+- 顶层 `wire.Build` 把四层 ProviderSet 与十余个全局 provider 混列（`cmd/kratos-wsx-layout/wire.go:22-48`）。
+- 锁 `kind` 校验在 `conf.Validate` 与 `newLocker` 各实现一次（`internal/conf/validate.go:233-261` 与 `cmd/kratos-wsx-layout/providers.go:153-165`）。
 
 **影响**：
 
@@ -93,7 +93,7 @@
 
 - 按资源/基础设施拆分 ProviderSet，并以切片注入注册项：`[]job.Registration`、`[]mq.Subscription`、`[]health.Probe`，Wire 合并，组合根不出现 `*biz.TodoUsecase` 或 `"todo.events"` 字面量。
 - 由基础设施模块提供 `mq.Broker` provider（按 `mq.kind` 选择实现），消费者与发布者共享实例。
-- `internal/job` 只留通用调度器，示例任务移到 `cmd/server` 或独立资源模块。
+- `internal/job` 只留通用调度器，示例任务移到 `cmd/kratos-wsx-layout` 或独立资源模块。
 - 健康探针由 `Data`/基础设施接口列表暴露。
 - 配置合法性只在一个权威位置校验。
 
@@ -166,9 +166,9 @@
 **证据**：
 
 - `internal/pkg` 共 38 个包、20,083 行非测试代码与 44,701 行测试（61 个非测试文件/122 个测试文件），`database` 占 8,375 行非测试代码与 24,924 行测试。
-- 按 `go list -deps ./cmd/server` 核对，以下 15 个包不在默认服务依赖图中：`breaker`、`cache`、`client`、`crypto`、`database/influxdb`、`database/iotdb`、`database/tdengine`、`file`、`mail`、`random`、`redirect`、`registry`、`storage`、`timeutil`、`verify`。其中 `redirect` 仅在 `internal/server/redirect_test.go` 被测试引用，`file`/`storage` 仅有包内互相引用与测试。
-- 配置 proto 声明并校验 `client`/`registry`/`cache`（`internal/conf/conf.proto:238-275`、`internal/conf/validate.go:203-261`），但除 `validate.go` 外没有 `GetCache`/`GetClient`/`GetRegistry` 的运行时消费者，`cmd/server/wire.go:22-48` 也无对应 provider；预留 `s3` 配置甚至尚未进入校验（见 ARCH-12）。
-- MQ 注释称可替换 Broker，但校验仅允许 `memory`（`internal/conf/validate.go:263-277`）且装配直接 `mq.NewMemoryBroker()`（`cmd/server/providers.go:209`）。
+- 按 `go list -deps ./cmd/kratos-wsx-layout` 核对，以下 15 个包不在默认服务依赖图中：`breaker`、`cache`、`client`、`crypto`、`database/influxdb`、`database/iotdb`、`database/tdengine`、`file`、`mail`、`random`、`redirect`、`registry`、`storage`、`timeutil`、`verify`。其中 `redirect` 仅在 `internal/server/redirect_test.go` 被测试引用，`file`/`storage` 仅有包内互相引用与测试。
+- 配置 proto 声明并校验 `client`/`registry`/`cache`（`internal/conf/conf.proto:238-275`、`internal/conf/validate.go:203-261`），但除 `validate.go` 外没有 `GetCache`/`GetClient`/`GetRegistry` 的运行时消费者，`cmd/kratos-wsx-layout/wire.go:22-48` 也无对应 provider；预留 `s3` 配置甚至尚未进入校验（见 ARCH-12）。
+- MQ 注释称可替换 Broker，但校验仅允许 `memory`（`internal/conf/validate.go:263-277`）且装配直接 `mq.NewMemoryBroker()`（`cmd/kratos-wsx-layout/providers.go:209`）。
 - README 宣称 `registry.kind` 选择服务发现、`client` 统一接入（`README.md:349-351`），实际运行时未构造/使用。
 - `go.mod:5-48` 直接依赖 IoTDB、InfluxDB、TDengine、MinIO Go SDK、testcontainers 等（43 项直接/106 项间接，`go.sum` 473 行；`go list -m all` 485 个模块），文档合计 9,585 行（`docs/packages.md` 848 行 + `docs/packages/` 32 篇 8,737 行）对应 38 个包。
 
@@ -191,7 +191,7 @@
 - `Data` 同时持有生成 Ent 客户端、`*sql.DB`、`entdb.EntClient`、RedisPool、原始 `*goredis.Client` 与 Snowflake，并公开 `DB()`、`Database()`、`Ent()`、`Redis()`、`Snowflake()`（`internal/data/data.go:38-48,387-402`）。
 - `Data` 自己实现 `txEntDriver`/`newTxEntClient`（`internal/data/data.go:253-299`），`internal/pkg/database/ent` 又有 `entTx`/`dialectTxDriver`/`WithDialectTx`（`internal/pkg/database/ent/db.go:859-1006`），后者在 `entTx.prepare` 中处理占位符改写（`:864`），前者直接转发 `Exec/Query`（`internal/data/data.go:260-266`）；`WithTx` 的受管 SQL 走 `WithDialectTx`（`:337`），生成 ent 客户端仍走本地 `txEntDriver`。
 - `data.go:282-285` 说明事务客户端无法继承 hooks/interceptors。
-- Redis 先创建 `redisdb.RedisPool`（`internal/data/data.go:144-164`）却只暴露原始 `*goredis.Client`（`:396`），`cmd/server/providers.go:153-165` 用原始客户端构造锁，`internal/pkg/database/redis` 的命令封装（如 `internal/pkg/database/redis/redis.go:337-811`）未被应用使用，而 `cache`/`lock` 面向 `redis.UniversalClient`。
+- Redis 先创建 `redisdb.RedisPool`（`internal/data/data.go:144-164`）却只暴露原始 `*goredis.Client`（`:396`），`cmd/kratos-wsx-layout/providers.go:153-165` 用原始客户端构造锁，`internal/pkg/database/redis` 的命令封装（如 `internal/pkg/database/redis/redis.go:337-811`）未被应用使用，而 `cache`/`lock` 面向 `redis.UniversalClient`。
 - `conf.NormalizeDatabaseDriver` 只接受 postgres/mysql/sqlite（`internal/conf/database.go:21-34`），而 `entdb.DataType` 声明 clickhouse/sqlserver（`internal/pkg/database/ent/db.go:27-35`），TDengine/IoTDB/InfluxDB 无配置与 Wire 接缝。
 
 **影响**：
@@ -213,7 +213,7 @@
 
 **证据**：
 
-- 停机流追踪器是包级全局单例（`internal/server/shutdown.go:101-112`），被 HTTP filter（`http.go:169-188`）、gRPC stream interceptor（`stream.go:42-56`）、gRPC health Watch（`grpc_health.go:63-65`）共用，应用停机在 `cmd/server/main.go:56-59` 调用全局函数。
+- 停机流追踪器是包级全局单例（`internal/server/shutdown.go:101-112`），被 HTTP filter（`http.go:169-188`）、gRPC stream interceptor（`stream.go:42-56`）、gRPC health Watch（`grpc_health.go:63-65`）共用，应用停机在 `cmd/kratos-wsx-layout/main.go:56-59` 调用全局函数。
 - 流式元数据有两套维护方式：HTTP 停机手写路径表（`internal/server/http.go:139-144`）与超时跳过从 Todo 服务描述符构造的 operation 表（`internal/server/middleware.go:153-160`）。
 - 校验职责分裂：gRPC 拦截器 `validatingServerStream` 在 `RecvMsg`/`SendMsg` 校验并返回 `errs.BadRequest("VALIDATOR", ...)`（`internal/server/stream.go:70-101`），`service.SyncTodos` 又手动 `protovalidate.Validate(req)` 并返回 `ErrTodoInvalidArgument`（`internal/service/todo.go:220-221`），HTTP WebSocket 生成处理器直接调用 `srv.SyncTodos`、中间件只包裹一次 handler（`api/todo/v1/todo_http.pb.go:160-174`），没有等价逐帧 wrapper，因此 HTTP 侧只有 service 入站校验且出站不校验，与 gRPC 不一致。
 - `internal/pkg/health.Checker` 已有按探针 singleflight/合并（`internal/pkg/health/health.go:38-48,74-193`），`internal/server/grpc_health.go:28-37,112-167` 仍实现一套 inflight/cache。已加固共享探针使用独立超时上下文、仅真实完成写缓存（`:144-166`），但两套实现与停机全局上下文依赖仍在。
@@ -301,7 +301,7 @@
 
 **证据**：
 
-- `conf.Bootstrap` 已声明预留 `S3` 字段（`internal/conf/conf.proto:43-44`）与完整 `S3` 消息（`:324-350`），注释称“启用时会校验 endpoint、bucket 与凭据配置”，但 `conf.Validate` 没有 `validateS3` 调用（`internal/conf/validate.go:13-62`），`configs/config*.yaml` 也未提供默认值；`cmd/server/wire.go:22-48` 与 `providers.go` 无 S3/file provider，`go list -deps ./cmd/server` 不包含 `storage`/`file`/`redirect`。
+- `conf.Bootstrap` 已声明预留 `S3` 字段（`internal/conf/conf.proto:43-44`）与完整 `S3` 消息（`:324-350`），注释称“启用时会校验 endpoint、bucket 与凭据配置”，但 `conf.Validate` 没有 `validateS3` 调用（`internal/conf/validate.go:13-62`），`configs/config*.yaml` 也未提供默认值；`cmd/kratos-wsx-layout/wire.go:22-48` 与 `providers.go` 无 S3/file provider，`go list -deps ./cmd/kratos-wsx-layout` 不包含 `storage`/`file`/`redirect`。
 - `internal/pkg/storage` 新增基于 MinIO Go SDK 的 `S3Store`（`internal/pkg/storage/s3.go:26-178` 等，支持静态/IAM 凭证、path-style、分片上传、预签名、Bucket 确保），但仅为包内能力；`go.mod:20` 已引入 `github.com/minio/minio-go/v7 v7.4.1` 直接依赖及多条 MinIO 间接依赖，默认服务二进制不装配却需承担依赖/升级/审计面。
 - `internal/pkg/file/file.go:82-443` 的 `Service` 依赖 `storage`/`idgen`，职责较纯；但 `internal/pkg/file/http.go:15-17` 直接导入 `errs`/`response`/`storage`，`HTTPHandler.Upload`/`Download`（`:95-181`）自行处理 multipart/下载并直接调用 `response.EncodeResponse`/`response.EncodeError`（`:131,213-214`），错误映射 `normalizeHTTPError` 输出固定英文 Reason（`:219-241`）。
 - `docs/packages/file.md:151-159` 已承认 `HTTPHandler` 只经过 Kratos HTTP Filter，不进入一元业务中间件（鉴权/限流/幂等/超时/i18n 错误翻译），需调用方自行在 Filter/网关包装；这属于“传输层适配器放在 `internal/pkg` 并依赖应用响应契约”的位置问题，而非单文档遗漏。
@@ -340,7 +340,7 @@
 ### 3.1 组合根：单一 `providers.go` vs 按模块拆分 ProviderSet
 
 - 保持现状：上手最快、Wire 依赖图集中可读；但每加资源/基础设施都改同一文件，替换 Todo 成本随模块数线性上升。
-- 按模块拆分并用切片聚合注册项（推荐渐进采用）：每个资源/基础设施自带 ProviderSet 与少量注册函数，`cmd/server/wire.go` 只列模块；Wire 支持通过 provider 构造 `[]T` 合并，改动局限模块内。代价是文件增多、需约定聚合函数命名；相比通用注册框架或反射，显式切片更贴近 Go/Wire。
+- 按模块拆分并用切片聚合注册项（推荐渐进采用）：每个资源/基础设施自带 ProviderSet 与少量注册函数，`cmd/kratos-wsx-layout/wire.go` 只列模块；Wire 支持通过 provider 构造 `[]T` 合并，改动局限模块内。代价是文件增多、需约定聚合函数命名；相比通用注册框架或反射，显式切片更贴近 Go/Wire。
 - 不建议为“插件化”引入运行时注册表：模板应保持编译期依赖可见与可测试。
 
 ### 3.2 列表过滤/排序：通用查询框架 vs 每资源显式实现
@@ -396,6 +396,6 @@
 ## 5. 相关文件
 
 - 规范与既有文档：`AGENTS.md`（分层与依赖规则、生成物/测试接缝约定）；`docs/configuration.md`（配置项、启动校验、中间件顺序、预留 S3 说明）；`docs/database-orm.md`（Ent 选型与替换边界）；`docs/gap-analysis.md`（能力补齐清单与依赖状态）；`docs/packages.md`、`docs/packages/`（各包 API，含 `packages/file.md`、`packages/redirect.md`、`packages/storage.md`）；`README.md`（第 349-351 行 client/registry 运行时描述与实际装配不一致）。
-- 分层与传输：`cmd/server/wire.go`、`wire_gen.go`、`providers.go`、`main.go`；`internal/server/http.go`、`grpc.go`、`middleware.go`、`stream.go`、`shutdown.go`、`grpc_health.go`、`openapi.go`；`internal/service/todo.go`、`filter.go`、`service.go`；`internal/biz/todo.go`、`biz.go`；`internal/data/data.go`、`todo.go`、`ent/schema/todo.go`、`ent/schema/mixin.go`、`ent/generate.go`、`ent/migrate/`；`internal/job/scheduler.go`、`todo.go`。
+- 分层与传输：`cmd/kratos-wsx-layout/wire.go`、`wire_gen.go`、`providers.go`、`main.go`；`internal/server/http.go`、`grpc.go`、`middleware.go`、`stream.go`、`shutdown.go`、`grpc_health.go`、`openapi.go`；`internal/service/todo.go`、`filter.go`、`service.go`；`internal/biz/todo.go`、`biz.go`；`internal/data/data.go`、`todo.go`、`ent/schema/todo.go`、`ent/schema/mixin.go`、`ent/generate.go`、`ent/migrate/`；`internal/job/scheduler.go`、`todo.go`。
 - 基础设施与配置：`internal/conf/conf.proto`、`validate.go`、`database.go`；`internal/pkg/database/ent/db.go`、`redis/redis.go`、`dberr/errors.go`；`internal/pkg/health/health.go`；`internal/pkg/i18n/i18n.go`、`response/`、`auth/`、`redirect/redirect.go`；`internal/pkg/storage/storage.go`、`s3.go`；`internal/pkg/file/file.go`、`http.go`；`internal/pkg/cache/`、`client/`、`registry/`、`mq/` 等未装配按需模块。
 - 生成与测试：`Makefile`、`buf.gen.yaml`、`buf.gen.config.yaml`、`cmd/openapi-envelope/main.go`；`api/todo/v1/todo.proto`、`todo_http.pb.go`；`internal/service/todo_test.go`、`extra_test.go`、`internal/server/server_test.go`、`redirect_test.go`；`test/integration/contract_test.go`、`harness_test.go`、`http_test.go`。

@@ -72,7 +72,7 @@ func (e *Exporter) ServerMiddleware(namespace string) middleware.Middleware
 
 ### Exporter 结构
 
-- `Provider metric.MeterProvider`：对外暴露的 OTel MeterProvider 接口，可用于业务指标或传给 Job Scheduler 等组件；禁用时为 `noop.NewMeterProvider()`。字段导出，调用方需自行判断 nil（如 `cmd/server/providers.go` 的 `newMeterProvider` 在 exporter 或 Provider 为 nil 时回退 noop）。
+- `Provider metric.MeterProvider`：对外暴露的 OTel MeterProvider 接口，可用于业务指标或传给 Job Scheduler 等组件；禁用时为 `noop.NewMeterProvider()`。字段导出，调用方需自行判断 nil（如 `cmd/kratos-wsx-layout/providers.go` 的 `newMeterProvider` 在 exporter 或 Provider 为 nil 时回退 noop）。
 - `Handler http.Handler`：Prometheus 抓取端点处理器；启用时由 `promhttp.HandlerFor(registry, promhttp.HandlerOpts{})` 返回，暴露该独立 registry 的全部指标；禁用时为 404 Handler。
 - `enabled`：未导出，标识启用状态，供 `ServerMiddleware` 判断。
 
@@ -95,7 +95,7 @@ func (e *Exporter) ServerMiddleware(namespace string) middleware.Middleware
 
 - 由 Kratos contrib 的 `kratosmetrics.Server` 中间件记录，通常按传输类型/操作/状态码等标签统计请求次数与耗时秒数（直方图 bucket 与标签由 Kratos contrib 定义）；本包仅负责指标命名空间与 Provider 装配。
 - 每次调用 `ServerMiddleware` 都会在相同 Meter 下重新创建同名仪器；OTel SDK 对相同名称/类型的仪器通常返回复用或兼容仪器，但重复注册仍应避免（中间件链只装配一次）。
-- 指标名前缀仅来自传入的 `namespace` 参数，而不是 `Options.Namespace`；`cmd/server/providers.go` 在构造时把配置 `Namespace` 传入 `options`（实际未被 `New` 使用），而 `internal/server/middleware.go` 调用 `metricsExporter.ServerMiddleware(bc.GetMetrics().GetNamespace())`，因此生产装配下前缀仍生效。自定义调用方必须显式向 `ServerMiddleware` 传前缀。
+- 指标名前缀仅来自传入的 `namespace` 参数，而不是 `Options.Namespace`；`cmd/kratos-wsx-layout/providers.go` 在构造时把配置 `Namespace` 传入 `options`（实际未被 `New` 使用），而 `internal/server/middleware.go` 调用 `metricsExporter.ServerMiddleware(bc.GetMetrics().GetNamespace())`，因此生产装配下前缀仍生效。自定义调用方必须显式向 `ServerMiddleware` 传前缀。
 - 中间件处于服务端链中 recovery、requestContext、超时、tracing 之后，SlowThreshold 等之前；禁用时作为恒等中间件不产生额外开销。
 
 ## 使用示例
@@ -163,7 +163,7 @@ mw := exporter.ServerMiddleware("") // 透传，不采集
 
 ## 项目集成
 
-- `cmd/server/providers.go`：
+- `cmd/kratos-wsx-layout/providers.go`：
   - `newMetricsExporter(c *conf.Metrics, logger *slog.Logger) (*metrics.Exporter, func(), error)` 调用 `metrics.New`，传入 `Enabled`、`Namespace`、`ServiceName: Name`、`ServiceVersion: Version`；`logger` 当前未使用；
   - `newMeterProvider(e *metrics.Exporter) metric.MeterProvider` 在 exporter 或 Provider 为 nil 时返回 `metricnoop.NewMeterProvider()`，否则返回 `e.Provider`；
   - Wire 将 Provider 注入 `job.Scheduler`（`MeterProvider` 选项），用于任务运行指标；服务端直接接收 `*metrics.Exporter`。
@@ -186,7 +186,7 @@ mw := exporter.ServerMiddleware("") // 透传，不采集
 
 ## 注意事项与限制
 
-- `Options.Namespace` 在 `New` 中未被使用；指标前缀由 `ServerMiddleware(namespace)` 参数决定。当前 `cmd/server` 两处都传入了配置 namespace，所以表现一致，但直接复用本包时需注意避免误以为 `Options.Namespace` 生效。
+- `Options.Namespace` 在 `New` 中未被使用；指标前缀由 `ServerMiddleware(namespace)` 参数决定。当前 `cmd/kratos-wsx-layout` 两处都传入了配置 namespace，所以表现一致，但直接复用本包时需注意避免误以为 `Options.Namespace` 生效。
 - 禁用状态下 `Exporter.Handler` 非 nil 但返回 404；调用方若仍挂载该 Handler，将得到 404 而非移除路由。`internal/server/http.go` 额外用 `config.enabled` 判断，禁用时不注册路由。
 - `ServerMiddleware` 对仪器构造错误静默降级，可能造成运行时无指标且无日志/错误提示；生产排障时可结合 `/metrics` 输出确认。
 - `cleanup` 不幂等且忽略 Shutdown 错误；调用方应只执行一次并关注关闭超时（5 秒）是否足够。

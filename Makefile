@@ -97,7 +97,7 @@ check-single-config:
 # 运行单元测试（含竞态检测与覆盖率门禁）
 test:
 	go test -race -coverprofile=coverage.out -covermode=atomic ./...
-	@grep -v -E '^kratos-wsx-layout/(api/|cmd/|internal/data/ent/|.*mocks/)|\.pb\.go:' coverage.out > coverage.filtered.out || true
+	@grep -v -E '^kratos-wsx-layout/(api/|cmd/|example/|internal/data/ent/|.*mocks/)|\.pb\.go:' coverage.out > coverage.filtered.out || true
 	@coverage=$$(go tool cover -func=coverage.filtered.out | awk '/total:/ {gsub("%","",$$3); print $$3}'); \
 	echo "Total coverage (excluding generated code): $$coverage%"; \
 	awk "BEGIN {exit !($$coverage >= $(COVERAGE_MIN))}" || (echo "coverage below $(COVERAGE_MIN)%" && exit 1)

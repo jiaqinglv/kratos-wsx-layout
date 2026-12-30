@@ -232,7 +232,7 @@ KeyFunc: func(ctx context.Context, tr transport.Transporter, key string) string 
 
 ### 共享 Store 单例
 
-`cmd/server/providers.go` 的 `newIdempotencyStore` 用配置 TTL 调用
+`cmd/kratos-wsx-layout/providers.go` 的 `newIdempotencyStore` 用配置 TTL 调用
 `NewStore`。Wire 只构造一次 `*idempotency.Store`，同时传给
 `server.NewGRPCServerWithStore` 与 `server.NewHTTPServerWithStore`，使
 HTTP 与 gRPC 共享同一缓存（`TestUnaryMiddlewaresShareIdempotencyStore`

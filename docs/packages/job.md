@@ -27,7 +27,7 @@
 
 | 字段 | 默认值 / 行为 | 说明 |
 |---|---|---|
-| `Location` | `nil` 时使用 robfig/cron 默认时区（进程 `time.Local`） | 解析 cron 表达式使用的时区；`cmd/server` 通过 `time.LoadLocation` 加载 `cron.location`。 |
+| `Location` | `nil` 时使用 robfig/cron 默认时区（进程 `time.Local`） | 解析 cron 表达式使用的时区；`cmd/kratos-wsx-layout` 通过 `time.LoadLocation` 加载 `cron.location`。 |
 | `Seconds` | `false` | 为 `true` 时解析器支持表达式开头的秒字段（六字段）；为 `false` 时仅标准五字段。 |
 | `Logger` | `slog.Default()` | 调度器与任务日志；cron 内部 `Info` 映射为 Debug，`Error` 映射到 Error。 |
 | `Locker` | `nil` | 非空时每次执行尝试前获取分布式锁；无论是否配置，进程内同名任务互斥始终启用。 |
@@ -48,7 +48,7 @@
 | `LockKey` | 空 → `"job:" + name` | 分布式锁 key。 |
 | `LockTTL` | `<=0` → `SchedulerOptions.LockTTL` → `30s` | 每次尝试获取锁时的租期；持有锁执行期间自动续租。 |
 
-### 配置映射（`cmd/server/providers.go`）
+### 配置映射（`cmd/kratos-wsx-layout/providers.go`）
 
 `newScheduler` 将 `conf.Cron` 与 `conf.Jobs` 映射为 `SchedulerOptions`：
 
@@ -299,7 +299,7 @@ func RegisterTodoJobs(s *Scheduler, uc *biz.TodoUsecase, p *pool.Pool, logger *s
   响应调度器传入的 `ctx`（超时、总预算与停机取消）。
 - 快照任务返回错误会触发调度器重试、最终错误日志与 metrics 统计；`todo`
   列表查询错误不会被吞掉。
-- 该函数只注册不启动；`cmd/server/providers.go` 仅在 `cron.enabled=true` 时
+- 该函数只注册不启动；`cmd/kratos-wsx-layout/providers.go` 仅在 `cron.enabled=true` 时
   调用，并由 Wire 清理 `pool` 的 `ReleaseTimeout(5s)` 与 Kratos 应用管理
   `Scheduler` 的 `Start`/`Stop`。
 - `RegisterTodoJobs` 只做注册，不校验 `p` / `uc` / `logger` 是否为 `nil`，调用方

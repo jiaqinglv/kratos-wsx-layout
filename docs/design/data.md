@@ -13,7 +13,7 @@
 - `service` 只导入 `api/todo/v1`（DTO）、`internal/biz`（DO）和 AIP/validation 工具，不导入 `data`；`convertTodo` / `convertTodoReply` / `convertTodoStatus` 在 service 内完成 DTO↔DO 转换（`internal/service/todo.go:319-369`）。
 - `biz` 仅因 `ErrorReason` 枚举导入 `api/todo/v1`（`internal/biz/todo.go:8,34-45`），拥有 DO、用例、仓库接口、领域错误和过滤/排序类型；不依赖 `service`、`data` 或 Ent。
 - `data` 导入 `biz` 实现 `biz.TodoRepo`，使用 `internal/data/ent` 的生成 Ent 客户端和 `internal/data/ent/predicate`；`NewTodoRepo` 返回 `biz.TodoRepo` 接口（`internal/data/todo.go:95-102`）。
-- `cmd/server` 通过 Wire 装配 `data.NewData` → `data.NewTodoRepo` → `biz.NewTodoUsecase` → `service.NewTodoService`（`cmd/server/wire_gen.go:27-35`）。`data.ProviderSet` 只暴露 `NewData` 与 `NewTodoRepo`（`internal/data/data.go:30-36`）。
+- `cmd/kratos-wsx-layout` 通过 Wire 装配 `data.NewData` → `data.NewTodoRepo` → `biz.NewTodoUsecase` → `service.NewTodoService`（`cmd/kratos-wsx-layout/wire_gen.go:27-35`）。`data.ProviderSet` 只暴露 `NewData` 与 `NewTodoRepo`（`internal/data/data.go:30-36`）。
 - `internal/pkg/storage` 与 `internal/pkg/file` 已实现对象存储抽象、本地/S3 实现与上传下载封装（`internal/pkg/storage/storage.go:32-45`、`internal/pkg/storage/s3.go:26-60`、`internal/pkg/file/file.go:82-134`、`internal/pkg/file/http.go:41-80`），但当前没有任何 `internal/data`、`biz`、`service`、`cmd` 代码导入它们（已用 `grep` 核对），属于“模块可用、模板未接线”的状态，见 D-16。
 
 设计意图是：service 做传输层解析和 DTO 转换，biz 拥有业务规则与 DO，data 拥有存储形态与查询翻译；换存储实现时不应改动 service/biz。当前没有发现反向 import，主要问题集中在“事务能力”“接口易误用”“契约重复”“存储侧一致性”以及新增对象存储/文件模块尚未建立 data 层接缝。
@@ -131,7 +131,7 @@
 ### D-01 高 — 事务能力只存在于 data 层，biz 用例无法编排跨仓库事务（未修复）
 
 - 类型：接口泄漏 / 职责错位 / 事务能力限制
-- 证据：`internal/data/data.go:301-343` 的 `WithTx` 回调签名仍直接暴露具体 `*Data`；`internal/data/todo.go:95-102` 仓库在构造时绑定单个 `*Data`；`internal/biz/todo.go:361-391` 的 `TodoUsecase` 只持有 `TodoRepo`，接口（`299-306`）没有事务入口；`cmd/server/wire_gen.go:27-35` 在装配时只创建一次 `todoRepo`；`test/integration/contract_test.go:361-398` 与 `test/integration/http_test.go:151-169` 仍只能在仓库/测试中绕过 biz/service 直接调用 `env.data.WithTx` + `data.NewTodoRepo(tx)`。
+- 证据：`internal/data/data.go:301-343` 的 `WithTx` 回调签名仍直接暴露具体 `*Data`；`internal/data/todo.go:95-102` 仓库在构造时绑定单个 `*Data`；`internal/biz/todo.go:361-391` 的 `TodoUsecase` 只持有 `TodoRepo`，接口（`299-306`）没有事务入口；`cmd/kratos-wsx-layout/wire_gen.go:27-35` 在装配时只创建一次 `todoRepo`；`test/integration/contract_test.go:361-398` 与 `test/integration/http_test.go:151-169` 仍只能在仓库/测试中绕过 biz/service 直接调用 `env.data.WithTx` + `data.NewTodoRepo(tx)`。
 - 影响：当前 Todo 用例是单仓库单方法操作，所以问题未暴露；一旦出现“更新 Todo + 写审计/事件/第二个聚合”的用例，biz 无法在不导入 `data` 的前提下保证原子性，典型退路是把部分业务逻辑下沉到 data 或测试/调用方直接操作 `*Data`，破坏分层。仓库方法与会话/事务的绑定是隐含约定，新的仓库实现忘记在 tx 中重新构造就可能静默逃逸事务。
 - 建议：在 biz 定义窄的事务/工作单元端口（例如 `TxManager`/`RepoFactory` 或 `WithTx(ctx, func(ctx, repos) error)`），由 data 实现并把事务绑定隐藏在内部；仓库从 tx 上下文/工厂获取，而不是由调用方记忆 `NewTodoRepo(tx)`。在端口落地前，至少在 `AGENTS.md`/仓库注释中明确“仅支持 data 层显式拼接事务，biz 不支持跨仓库事务”，并禁止在 biz 引入 `*Data`。
 
@@ -192,7 +192,7 @@
 ### D-09 中 — `Data` 暴露底层客户端与多类存储句柄，仓库边界可被绕过且替换成本上升（未修复）
 
 - 类型：接口泄漏 / 可替换性
-- 证据：`Data` 导出 `DB()`、`Database()`、`Redis()`、`Ent()`、`Snowflake()`（`internal/data/data.go:387-402`），其中 `Ent()` 返回生成的 `*ent.Client`，`Database()` 返回 `*entdb.EntClient`；`Data` 同时持有关系库、Redis、雪花生成器和 logger（`internal/data/data.go:38-48`）。生产代码目前只通过 `d.Redis()` 在 `cmd/server/providers.go:134-163` 使用 Redis，但在测试和集成 harness 中直接调用 `d.DB()`/`d.Ent()`/`d.Database()`（例如 `test/integration/ddl_test.go:13`、`test/integration/containers_test.go:75,92`、`internal/data/extra_test.go:123-127`）；`NewTodoRepo` 内部直接使用 `r.data.db`（`internal/data/todo.go:104-157`）。
+- 证据：`Data` 导出 `DB()`、`Database()`、`Redis()`、`Ent()`、`Snowflake()`（`internal/data/data.go:387-402`），其中 `Ent()` 返回生成的 `*ent.Client`，`Database()` 返回 `*entdb.EntClient`；`Data` 同时持有关系库、Redis、雪花生成器和 logger（`internal/data/data.go:38-48`）。生产代码目前只通过 `d.Redis()` 在 `cmd/kratos-wsx-layout/providers.go:134-163` 使用 Redis，但在测试和集成 harness 中直接调用 `d.DB()`/`d.Ent()`/`d.Database()`（例如 `test/integration/ddl_test.go:13`、`test/integration/containers_test.go:75,92`、`internal/data/extra_test.go:123-127`）；`NewTodoRepo` 内部直接使用 `r.data.db`（`internal/data/todo.go:104-157`）。
 - 影响：任何持有 `*data.Data` 的代码（包括未来的 cmd/job/service 依赖传递）都能绕过仓库接口直接写 Ent 或原生 SQL，令 DO/PO 转换、错误映射、事务绑定和审计规则失效；替换 ORM 或为不同资源采用不同存储时，`Data` 的公开面越大，迁移越困难。`WithTx` 回调需要这些访问器来构造仓库，也使“把 `*Data` 保持为 data 内部实现”难以做到。
 - 建议：收窄 `Data` 的公开访问面：`Ent()`/`Database()` 只保留给 data 包内仓库（或返回仅暴露查询/事务所需方法的最小接口），Redis 健康探测和 locker 依赖可通过专用端口提供；`WithTx` 在 D-01 的 biz 端口方案中无需向回调暴露 `*Data`。若短期必须导出，请在代码注释与 lint/审查规则中禁止 `internal/service`、`internal/biz`、`internal/job` 使用 `Ent()`/`DB()`/`Database()`，并让集成测试通过受控测试接口建表。
 
@@ -244,9 +244,9 @@
 ### D-16 中 — `internal/pkg/storage`（LocalStore/S3Store）与 `internal/pkg/file` 尚未接入 data 层、业务端口与启动装配（新）
 
 - 类型：分层接缝缺失 / 生命周期与错误边界 / 扩展衔接
-- 证据：`Data` 结构和 `ProviderSet` 只包含关系库、Redis、雪花与 Todo 仓库（`internal/data/data.go:30-48`），没有 `storage.ObjectStore` 或文件元数据仓库；`cmd/server/providers.go` 与 `cmd/server/wire_gen.go:27-35` 只装配现有 `Data`/Todo 链路，没有 `storage`/`file` 的 provider、清理函数、健康探针或路由注册；`grep` 确认 `internal/{data,biz,service}` 与 `cmd` 无任何 `internal/pkg/storage`/`internal/pkg/file` 引用。`file.Service` 依赖 `storage.ObjectStore`（`internal/pkg/file/file.go:99-134`），`HTTPHandler` 是标准 `net/http` handler 并自行映射错误（`internal/pkg/file/http.go:41-80,212-242`），按 `docs/packages/file.md:151-159` 不会自动经过生成 RPC 的鉴权/限流/幂等/超时/i18n 中间件；对象存储也未纳入 `WithTx`（`internal/data/data.go:301-307` 明确只覆盖 SQL，Redis/Snowflake 已共享但不回滚）。
+- 证据：`Data` 结构和 `ProviderSet` 只包含关系库、Redis、雪花与 Todo 仓库（`internal/data/data.go:30-48`），没有 `storage.ObjectStore` 或文件元数据仓库；`cmd/kratos-wsx-layout/providers.go` 与 `cmd/kratos-wsx-layout/wire_gen.go:27-35` 只装配现有 `Data`/Todo 链路，没有 `storage`/`file` 的 provider、清理函数、健康探针或路由注册；`grep` 确认 `internal/{data,biz,service}` 与 `cmd` 无任何 `internal/pkg/storage`/`internal/pkg/file` 引用。`file.Service` 依赖 `storage.ObjectStore`（`internal/pkg/file/file.go:99-134`），`HTTPHandler` 是标准 `net/http` handler 并自行映射错误（`internal/pkg/file/http.go:41-80,212-242`），按 `docs/packages/file.md:151-159` 不会自动经过生成 RPC 的鉴权/限流/幂等/超时/i18n 中间件；对象存储也未纳入 `WithTx`（`internal/data/data.go:301-307` 明确只覆盖 SQL，Redis/Snowflake 已共享但不回滚）。
 - 影响：模板已提供并文档化了对象存储/文件能力，但应用无法通过依赖注入获得；后续接入者容易在 `service`/`biz` 直接构造 `S3Store`/`file.Service` 或直接注册 `HTTPHandler`，绕过 data 层的 DO/PO 转换、错误映射、统一响应/鉴权/幂等策略与生命周期管理；对象写入与数据库记录之间缺少一致的失败补偿/孤儿清理设计，误把对象上传放进 SQL 事务会得到错误保证；也没有本地对象存储（开发/测试）与 S3 的配置选择与健康探测约定。
-- 建议：明确对象存储的 data 层接缝：由 `data`（或独立 `internal/data` 存储 provider）暴露窄端口（如 `ObjectStore`/文件元数据仓库），在 `data.ProviderSet`/`cmd/server/providers.go` 统一创建 `LocalStore` 或 `S3Store`、`file.Service`、必要的清理函数和健康探针；业务侧通过 `biz` 端口 + `service` DTO 使用文件能力，或在显式声明并补齐 Filter 链鉴权/限流/幂等/超时/i18n 的前提下挂载 `HTTPHandler`。把 `storage`/`file` sentinel 映射为领域 `errs` 与 `error_reason.proto` 的稳定 reason，明确文件元数据表/对象 key 所有权（租户/前缀/幂等）、对象与关系库的一致性策略（先写对象后提交 DB，失败补偿或异步清理，不纳入 SQL 事务），并为 LocalStore 与容器/fake S3 补集成测试。
+- 建议：明确对象存储的 data 层接缝：由 `data`（或独立 `internal/data` 存储 provider）暴露窄端口（如 `ObjectStore`/文件元数据仓库），在 `data.ProviderSet`/`cmd/kratos-wsx-layout/providers.go` 统一创建 `LocalStore` 或 `S3Store`、`file.Service`、必要的清理函数和健康探针；业务侧通过 `biz` 端口 + `service` DTO 使用文件能力，或在显式声明并补齐 Filter 链鉴权/限流/幂等/超时/i18n 的前提下挂载 `HTTPHandler`。把 `storage`/`file` sentinel 映射为领域 `errs` 与 `error_reason.proto` 的稳定 reason，明确文件元数据表/对象 key 所有权（租户/前缀/幂等）、对象与关系库的一致性策略（先写对象后提交 DB，失败补偿或异步清理，不纳入 SQL 事务），并为 LocalStore 与容器/fake S3 补集成测试。
 
 ### D-17 低/中 — `S3` 预留配置未进入启动校验/默认配置/Data provider，且注释与字段映射存在边界风险（新）
 
@@ -304,7 +304,7 @@
 
 ### 3.8 对象存储接入：独立 data 端口 vs `Data` 内置
 
-- 方案 A（独立存储 provider，推荐用于文件域）：在 `internal/data` 包内新增对象存储/文件仓库实现和窄接口，由 `cmd/server/providers.go` 根据 `S3`/`LocalStore` 配置创建 `storage.ObjectStore`、`file.Service` 及清理函数，再交给 `biz` 端口与 `service` 适配器；`Data` 继续只负责关系库/Redis/Snowflake，避免把非 SQL 存储混入 `Data` 和 `WithTx` 语义。文件元数据若需落关系库，则经由另一个 `data` 仓库使用 `Data` 的 SQL 事务；对象与行的一致性靠显式顺序与补偿/孤儿清理，而不是跨存储事务。
+- 方案 A（独立存储 provider，推荐用于文件域）：在 `internal/data` 包内新增对象存储/文件仓库实现和窄接口，由 `cmd/kratos-wsx-layout/providers.go` 根据 `S3`/`LocalStore` 配置创建 `storage.ObjectStore`、`file.Service` 及清理函数，再交给 `biz` 端口与 `service` 适配器；`Data` 继续只负责关系库/Redis/Snowflake，避免把非 SQL 存储混入 `Data` 和 `WithTx` 语义。文件元数据若需落关系库，则经由另一个 `data` 仓库使用 `Data` 的 SQL 事务；对象与行的一致性靠显式顺序与补偿/孤儿清理，而不是跨存储事务。
 - 方案 B（把 `ObjectStore` 放进 `Data`）：便于现有 provider 复用，但会让 `WithTx` 回调中的 `*Data` 暴露更多非事务资源，加剧 D-09 的公开面问题，且 `S3` 配置位于 `Bootstrap` 顶层时需要额外拆分。仅适合作为纯粹的连接持有者，不应把对象写入纳入 SQL 事务。
 - 文件 HTTP 入口：直接挂载 `file.HTTPHandler` 最省事，但会绕过生成 RPC 中间件，必须在 Filter/网关层显式补齐鉴权、限流、幂等、超时、i18n/统一错误与请求 ID；若文件是正式业务资源，优先在 proto 定义文件服务、由 `service` 调用 `biz` 端口返回统一 DTO，再按需保留 `HTTPHandler` 作为静态/大流量下载的受控旁路。
 
@@ -326,7 +326,7 @@
 - `internal/data/ent/schema/todo.go`、`internal/data/ent/schema/mixin.go`、`internal/data/ent/generate.go`
 - `internal/service/todo.go`、`internal/service/filter.go`、`internal/service/service.go`
 - `internal/conf/database.go`、`internal/conf/validate.go`、`internal/conf/conf.proto`
-- `cmd/server/providers.go`、`cmd/server/wire.go`、`cmd/server/wire_gen.go`
+- `cmd/kratos-wsx-layout/providers.go`、`cmd/kratos-wsx-layout/wire.go`、`cmd/kratos-wsx-layout/wire_gen.go`
 
 基础设施：
 - `internal/pkg/errs/errs.go`

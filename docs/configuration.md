@@ -177,24 +177,43 @@ OAuth2 校验器。
 | 字段 | 说明 | 默认值 |
 |---|---|---|
 | `ws.enabled` | 启用 wsx WebSocket 服务 | `${WS_ENABLED:true}` |
-| `ws.path` | 注册到 Kratos HTTP 的升级路径 | `/ws` |
-| `ws.addr` | wsx 内部生命周期监听地址（仅回环临时端口，不对外暴露） | `127.0.0.1:0` |
-| `ws.protocol_version` | 协议版本：`auto`、`v1` 或 `v2` | `auto` |
-| `ws.max_connections` | 最大连接数；0 使用 wsx 默认值 10000 | `10000` |
-| `ws.max_message_size` | 单帧最大字节数；0 使用 wsx 默认值 4MB | `4194304` |
+| `ws.path` | 注册到 Kratos HTTP 的升级路径；非空时必须以 `/` 开头，空值代码回退 `/ws` | `/ws` |
+| `ws.addr` | wsx 内部回环监听地址（`host:port`；会绑定完整 wsx HTTP handler，主机须为 `localhost`、`127.0.0.0/8` 或 `::1`，严禁对外暴露） | `127.0.0.1:0` |
+| `ws.protocol_version` | 协议版本：`auto`、`v1` 或 `v2`；空值按 wsx 默认归一化为 `auto`，其他非法值启动校验失败 | `auto` |
+| `ws.max_connections` | 最大连接数；不可为负，0 使用 wsx 默认值 10000 | `10000` |
+| `ws.max_message_size` | 单帧最大字节数；不可为负，0 使用 wsx 默认值 4MB，wsx 固定上限 4MB | `4194304` |
 | `ws.enable_heartbeat` | 启用心跳检测 | `true` |
-| `ws.heartbeat_sleep_time` / `heartbeat_time_seconds` | 心跳扫描间隔（毫秒）/已认证连接心跳超时（秒） | `1000` / `5` |
-| `ws.idle_timeout` | 读空闲超时（秒）；0 使用默认 60，`-1` 禁用 | `60` |
-| `ws.send_queue_size` / `write_timeout_seconds` | 每连接发送队列长度/单次写超时（秒） | `256` / `10` |
-| `ws.auth_timeout_seconds` | 未认证连接认证超时（秒） | `10` |
+| `ws.heartbeat_sleep_time` / `heartbeat_time_seconds` | 心跳扫描间隔（毫秒）/已认证连接心跳超时（秒）；不可为负 | `1000` / `5` |
+| `ws.idle_timeout` | 已认证连接读空闲超时（秒）；0 使用默认 60，`-1` 禁用，其他负值非法 | `60` |
+| `ws.send_queue_size` / `write_timeout_seconds` | 每连接发送队列长度/单次写超时（秒）；不可为负 | `256` / `10` |
+| `ws.auth_timeout_seconds` | 未认证连接绝对认证超时（秒）；不可为负 | `10` |
 | `ws.allow_all_origins` | 允许任意 Origin；false 仅允许同源（无 Origin 的非浏览器客户端放行） | `false` |
-| `ws.default_accept_auth` | 未启用 Token 校验时默认放行 AUTH；仅本地开发使用 | `false`（dev/test 为 `true`） |
+| `ws.default_accept_auth` | 未校验 Token 时默认放行 AUTH；仅本地开发使用；`auth.enabled=true` 时必须为 false（启动校验拒绝） | `false`（dev/test 为 `true`） |
 
-升级路由位于 Kratos HTTP 过滤器链内，`ws.path` 与 SSE/Kratos WebSocket 一样被
-长连接停机跟踪覆盖：`ShutdownStreams` 后新升级返回 503，已有 hijacked 连接在
-停机阶段关闭。客户端 AUTH 帧的 token 在 `auth.enabled=true` 时交由 `auth.Verifier`
-（JWT/Session/OAuth2）校验；`auth.enabled=false` 时需显式配置
-`ws.default_accept_auth=true` 才会放行。
+升级路由通过 `srv.Handle` 注册在 Kratos HTTP 上，只经过 HTTP filter 链（recovery、
+安全响应头、敏感头清理、i18n、按配置启用的 CORS、Request-ID、ClientIP 与长连接
+生命周期），不经过 Kratos 一元 service middleware 的 Bearer 鉴权、限流、幂等、
+超时、tracing/metrics/慢日志与统一响应信封。`streamLifecycleFilter` 只覆盖升级
+请求处理器：`ShutdownStreams` 后新的 `/ws` 请求/升级返回 503；已建立的 wsx 连接
+不会由 `ShutdownStreams` 直接关闭，而由应用停机时并发执行的 `WSServer.Stop`
+（`ws.Server.Stop`）关闭。客户端 AUTH 帧的 token 在 `auth.enabled=true` 时交由
+`auth.Verifier`（JWT/Session/OAuth2）校验，成功后以 `Principal.Subject` 设置
+wsx 客户端名；`auth.enabled=false` 时需显式配置 `ws.default_accept_auth=true`
+才会放行，`auth.enabled=true` 时该值必须为 false（启动校验拒绝，`NewWSServer`
+也会忽略）。`ws.addr` 是 wsx 内部回环监听地址（会绑定完整 wsx HTTP handler），
+严禁对外暴露；仓库内 Kratos HTTP 未配置 TLS，生产 TLS 需在 Ingress/网关终止。
+
+`internal/conf/validate.go` 的 `validateWS` 会在启动时校验上述路径、回环地址、
+协议版本、`auth.enabled` 与 `ws.default_accept_auth` 组合以及超时/容量字段；
+环境变量 `WS_ENABLED` 控制开关，其他字段可通过 `KRATOS_*` 环境变量源覆盖
+（如 `KRATOS_WS_DEFAULT_ACCEPT_AUTH`）。
+
+完整架构、认证流程、示例与常见问题见 [wsx WebSocket 集成](wsx.md)。最小示例：
+
+```bash
+go run ./example/echo-server   # 默认 127.0.0.1:18080/ws，无需数据库
+go run ./example/echo-client   # 另开终端，默认连接 ws://127.0.0.1:18080/ws
+```
 
 ### `server`
 
@@ -205,8 +224,10 @@ OAuth2 校验器。
 | `server.pprof` | 暴露 `/debug/pprof/` | `false`（dev 为 `true`） |
 
 `test` 环境覆盖端口为 `0.0.0.0:8001` 与 `0.0.0.0:9001`。服务优雅停机超时
-为 15s：`BeforeStop` 会取消活跃的 SSE/WebSocket/gRPC 流，仍阻塞在底层 I/O
-的长连接最多等待该超时后强制结束，再执行清理函数。
+为 15s：`BeforeStop` 调用 `ShutdownStreams` 取消活跃流上下文并使新的 `/ws` 升级
+返回 503；已建立的 wsx 连接由应用停机时并发执行的 `WSServer.Stop`
+（`ws.Server.Stop`）关闭；仍阻塞在底层 I/O 的长连接最多等待该超时后强制结束，
+再执行清理函数。
 
 ### `data`
 
@@ -310,9 +331,12 @@ HTTP 端点：
 - `GET /metrics`：Prometheus 指标（`metrics.enabled=true`）。
 - `GET /docs`、`GET /openapi.yaml`：Swagger UI 与内嵌契约。
 - `GET /debug/pprof/`：`server.pprof=true` 时启用。
-- `GET /ws`：wsx WebSocket 升级入口（`ws.enabled=true`，路径由 `ws.path` 配置）。
+- `GET /ws`：wsx WebSocket 升级入口（`ws.enabled=true`，路径由 `ws.path` 配置）；
+  仅经过 HTTP filter 链，认证在 101 升级后由 wsx AUTH 帧完成。
 
-上述端点不经过 Kratos 服务中间件（不鉴权/不限流）。业务请求的中间件顺序为：
+基础设施端点不经过 Kratos 服务中间件（不鉴权/不限流）；`/ws` 同样不经过一元
+service middleware，认证与限流需依赖 wsx AUTH 回调或前置网关。业务请求的中间件
+顺序为：
 
 ```text
 recovery → requestContext → i18n.Language → 一元超时 → tracing → metrics →

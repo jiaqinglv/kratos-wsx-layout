@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"kratos-wsx-layout/internal/conf"
-	"kratos-wsx-layout/internal/pkg/auth"
-	"kratos-wsx-layout/internal/service"
 	ws "github.com/jiaqinglv/wsx"
 	wsconnect "github.com/jiaqinglv/wsx/connect"
 	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"kratos-wsx-layout/internal/conf"
+	"kratos-wsx-layout/internal/pkg/auth"
+	"kratos-wsx-layout/internal/service"
 )
 
 type wsVerifierFunc func(context.Context, string) (*auth.Principal, error)
@@ -289,6 +289,38 @@ func TestWSServerRouteAndEcho(t *testing.T) {
 	}
 	if err := client.Close(); err != nil {
 		t.Fatalf("client.Close() error = %v", err)
+	}
+}
+
+func TestWSServerNilLoggerAndAuthGuard(t *testing.T) {
+	wsSrv, err := NewWSServer(&conf.Bootstrap{Ws: &conf.WS{Enabled: true}}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewWSServer(nil logger) error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := wsSrv.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	if err := wsSrv.Stop(ctx); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bc := &conf.Bootstrap{
+		Auth: &conf.Auth{Enabled: true},
+		Ws:   &conf.WS{Enabled: true, DefaultAcceptAuth: true},
+	}
+	rejecting := wsVerifierFunc(func(context.Context, string) (*auth.Principal, error) {
+		return nil, errors.New("denied")
+	})
+	srv, err := NewWSServer(bc, logger, rejecting)
+	if err != nil {
+		t.Fatalf("NewWSServer(auth enabled) error = %v", err)
+	}
+	payload := []byte(`{"token":"bad"}`)
+	if err := srv.server.OnAuth(&ws.Client{}, &payload); err == nil {
+		t.Fatal("auth.enabled=true with default_accept_auth=true bypassed verifier")
 	}
 }
 

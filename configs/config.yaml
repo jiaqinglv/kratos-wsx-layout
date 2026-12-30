@@ -261,7 +261,7 @@ ws:
   auth_timeout_seconds: 10
   # 是否允许任意 Origin；false 时仅允许同源（无 Origin 的非浏览器客户端放行）
   allow_all_origins: false
-  # 未启用 Token 校验时是否默认接受认证；生产环境保持 false
+  # 未启用 auth 时是否默认接受认证（auth.enabled=true 时必须为 false）；生产环境保持 false
   default_accept_auth: false
 # HTTP 与 gRPC 服务
 server:

@@ -56,7 +56,7 @@ func Validate(b *Bootstrap) error {
 	if err := validateJobs(b.GetJobs()); err != nil {
 		return err
 	}
-	if err := validateWS(b.GetWs()); err != nil {
+	if err := validateWS(b.GetWs(), b.GetAuth()); err != nil {
 		return err
 	}
 	if err := validateData(b.GetData()); err != nil {
@@ -339,16 +339,24 @@ func validateJobs(c *Jobs) error {
 	return nil
 }
 
-func validateWS(c *WS) error {
+func validateWS(c *WS, authCfg *Auth) error {
 	if !c.GetEnabled() {
 		return nil
+	}
+	if authCfg.GetEnabled() && c.GetDefaultAcceptAuth() {
+		return errors.New("config: ws.default_accept_auth must be false when auth is enabled")
 	}
 	if p := c.GetPath(); p != "" && !strings.HasPrefix(p, "/") {
 		return fmt.Errorf("config: ws.path must start with /, got %q", p)
 	}
 	if addr := c.GetAddr(); addr != "" {
-		if _, _, err := net.SplitHostPort(addr); err != nil {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
 			return fmt.Errorf("config: ws.addr must be host:port, got %q", addr)
+		}
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return fmt.Errorf("config: ws.addr must bind a loopback host, got %q", addr)
 		}
 	}
 	switch c.GetProtocolVersion() {

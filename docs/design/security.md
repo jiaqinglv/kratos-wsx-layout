@@ -8,7 +8,7 @@
   `internal/pkg/ratelimit`、`internal/pkg/idempotency`、`internal/pkg/crypto`、
   `internal/pkg/random`、`internal/pkg/idgen`、`internal/pkg/mail`、
   `internal/pkg/verify`、`internal/pkg/storage`、`internal/pkg/file`，以及它们在
-  `cmd/server` 中的装配方式。
+  `cmd/kratos-wsx-layout` 中的装配方式。
 - 审查方法：静态阅读代码、配置与测试，核对调用关系、中间件顺序、错误处理与部署清单；
   不执行漏洞利用，不修改代码或其他文档。
 - 严重度定义：**高** = 在典型部署或默认配置下即可导致凭据泄露、认证边界失效或
@@ -205,13 +205,13 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
 
 | ID | 严重度 | 状态 | 标题 | 主要证据 |
 |----|--------|------|------|----------|
-| SEC-01 | 高 | 部分修复 | 认证链将其他类型令牌外发到 OAuth2 Introspection，并混淆非法令牌与依赖故障 | `auth/auth.go:173-262,293-303`；`auth/oauth2.go:108-111`；`auth/session.go:21-95`；`cmd/server/providers.go:102-131` |
+| SEC-01 | 高 | 部分修复 | 认证链将其他类型令牌外发到 OAuth2 Introspection，并混淆非法令牌与依赖故障 | `auth/auth.go:173-262,293-303`；`auth/oauth2.go:108-111`；`auth/session.go:21-95`；`cmd/kratos-wsx-layout/providers.go:102-131` |
 | SEC-02 | 高 | 未修复 | 入站传输无 TLS 基线，部署依赖未在模板中声明的外部终止假设 | `conf/conf.proto:299-322`；`internal/server/http.go:91-116`；`internal/server/grpc.go:53-68`；`deploy/k8s/service.yaml:8-14` |
-| SEC-03 | 中 | 未修复 | JWT 密钥与声明校验基线不足（无最小长度、aud、kid/轮换、撤销） | `conf/validate.go:121-145`；`auth/jwt.go:37-43,78-131`；`cmd/server/providers.go:107-115` |
+| SEC-03 | 中 | 未修复 | JWT 密钥与声明校验基线不足（无最小长度、aud、kid/轮换、撤销） | `conf/validate.go:121-145`；`auth/jwt.go:37-43,78-131`；`cmd/kratos-wsx-layout/providers.go:107-115` |
 | SEC-04 | 中 | 未修复 | 基础设施端点与默认白名单暴露面过大，且位于鉴权/限流之外 | `configs/config.yaml:99-110`；`internal/server/http.go:120-135`；`internal/server/middleware.go:162-195` |
 | SEC-05 | 中 | 未修复 | 认证与授权职责未闭合，Role/Scope 未被强制使用 | `auth/auth.go:107-131,135-157`；`internal/server/middleware.go:121-129` |
 | SEC-06 | 中 | 未修复 | 进程内 Session 与多副本部署不一致，缺少撤销接口与容量边界 | `auth/session.go:14-112`；`deploy/k8s/statefulset.yaml:9`；`configs/config.yaml:111-114` |
-| SEC-07 | 中 | 未修复 | OAuth2 缓存以原始令牌为键、无容量/并发合并，撤销与配置边界不清 | `auth/oauth2.go:37-53,114-121,184-221`；`conf/conf.proto:163-174`；`cmd/server/providers.go:120-125` |
+| SEC-07 | 中 | 未修复 | OAuth2 缓存以原始令牌为键、无容量/并发合并，撤销与配置边界不清 | `auth/oauth2.go:37-53,114-121,184-221`；`conf/conf.proto:163-174`；`cmd/kratos-wsx-layout/providers.go:120-125` |
 | SEC-08 | 中 | 未修复 | 长连接流只在握手认证，令牌过期/撤销后流仍持续 | `auth/auth.go:319-330`；`internal/server/stream.go:27-58`；`internal/server/http.go:139-144,165-188` |
 | SEC-09 | 中 | 未修复 | 限流为全局单机令牌桶，缺少身份/路由维度与分布式语义 | `ratelimit/ratelimit.go:1-18,28-72`；`internal/server/middleware.go:118-120`；`configs/config.yaml:162-168` |
 | SEC-10 | 中 | 未修复 | 幂等存储单机、无界，默认不绑定请求体且 gRPC 读操作语义不一致 | `idempotency/idempotency.go:34-52,122-134,192-224`；`internal/server/middleware.go:136-147` |
@@ -233,7 +233,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
 - **证据**：`auth/auth.go:173-262` 新增 `TokenShape`/`ShapeAwareVerifier`，`Chain`
   按形态跳过不支持该形态的 Verifier；`auth/oauth2.go:108-111` 让 OAuth2 仅接受
   Opaque；`auth/sec01_test.go:54-115` 证明非法 JWT 不再访问 IdP 且映射 401。
-  `cmd/server/providers.go:102-131` 仍按 JWT → Session → OAuth2 顺序构造 Chain，
+  `cmd/kratos-wsx-layout/providers.go:102-131` 仍按 JWT → Session → OAuth2 顺序构造 Chain，
   Session 未实现 `ShapeAwareVerifier`，`auth/session.go:49-95` 生成的 32 字节
   opaque 令牌及任意其他 opaque 令牌仍会进入 `OAuth2Verifier.Verify`
   （`auth/oauth2.go:114-125` 直接发送表单 `token`）；`Chain.Verify` 仍用
@@ -261,7 +261,9 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   与 `internal/server/grpc.go:53-68` 未传任何 TLS ServerOption；默认监听
   `0.0.0.0:8000`/`0.0.0.0:9000`；`deploy/k8s/service.yaml:8-14,26-32` 直接暴露
   HTTP 80/8000 与 gRPC 9000 端口；`configs/config.prod.yaml` 没有相应 TLS 或反代
-  前置声明。
+  前置声明。wsx 也只在 Kratos HTTP 明文监听上注册 `/ws`，仓库未接入 wsx 的
+  `RequireTLS`/代理解析等选项；`validateWS` 虽强制 `ws.addr` 为回环地址（见
+  SEC-19），但该回环监听同样只有明文 HTTP。
 - **影响**：Bearer JWT、Session Token、OAuth2 客户端凭据（出站）、数据库 DSN
   与 Redis 密码若没有外部 Ingress/Service Mesh 强制 TLS，会以明文在网络上传输；
   gRPC 服务间调用同样默认明文；错误配置时模板不会拒绝启动，安全完全依赖未写入
@@ -276,7 +278,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   `auth/jwt.go:37-43` 只检查非空，未限制密钥长度/熵；`auth/jwt.go:78-131`
   签发与校验没有 `aud`、`jti`、`typ` 校验，也没有 `kid`/多密钥验证；虽然
   `JWTOptions.SigningMethod` 支持 HS256/HS384/HS512（`auth/jwt.go:65-76`），
-  `conf/conf.proto:145-175` 无对应字段，`cmd/server/providers.go:107-115` 固定
+  `conf/conf.proto:145-175` 无对应字段，`cmd/kratos-wsx-layout/providers.go:107-115` 固定
   使用默认 HS256，未暴露签名算法或密钥轮换配置；JWT 没有撤销列表，`Revoke` 只
   存在于 Session。`auth/sec01_test.go:225-297` 覆盖 iss/secret/exp/alg 基线，但
   不覆盖 aud/kid/密钥长度。
@@ -350,7 +352,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   且到达 `nextCleanup` 时执行（`206-216`），没有容量上限；`Verify` 未命中时
   未使用 singleflight，多个并发请求会同时访问 IdP；`OAuth2Options.CacheTTL`
   （`auth/oauth2.go:31-32,78-81`）未映射到 `conf.Auth.OAuth2`
-  （`conf/conf.proto:163-174` 只有 timeout），`cmd/server/providers.go:120-125`
+  （`conf/conf.proto:163-174` 只有 timeout），`cmd/kratos-wsx-layout/providers.go:120-125`
   也未传入；`validateAuth` 已校验 `oauth2.timeout` 为正值与 client_id/client_secret
   成对（`conf/validate.go:143-150`），但 `cache_ttl` 映射与 endpoint scheme/HTTPS
   校验仍缺。当前已把非 200/网络/解码错误映射为
@@ -374,7 +376,10 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   与 `/v1/todos/sync`，与 proto 路由存在漂移风险（`streamingHTTPOperations`
   已改为从生成代码派生，仅用于一元超时跳过，见 `middleware.go:153-160`）。
   Principal 已带 `ExpiresAt`/`Provider`（`auth/auth.go:31-38`、`jwt.go:121-131`、
-  `oauth2.go:181-183`、`session.go:65-72`），但流层未使用。
+  `oauth2.go:181-183`、`session.go:65-72`），但流层未使用。wsx `/ws` 路由同样
+  只在连接建立时调用一次 `auth.Verifier.Verify`（成功后用 `Principal.Subject`
+  设置 wsx 客户端名），连接存活期间不重查令牌过期或会话撤销（见 `docs/wsx.md`
+  的 TTL 小节）。
 - **影响**：持有较短 TTL 令牌或被撤销令牌的客户端可在令牌过期后继续维持
   SSE/WebSocket/gRPC 长连接并执行收发，直到主动断开或服务停机；长时间流占用
   连接资源且无每用户并发流上限；附件路径硬编码若与 proto 不同步，可能导致
@@ -597,6 +602,10 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
     补充 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`，
     不覆盖下游已设置值（`internal/server/http.go:66-68,147-159`）；测试见
     `internal/server/security_headers_test.go:15-60`。
+  - `validateWS` 要求 `ws.addr` 主机为回环地址（`localhost`、`127.0.0.0/8` 或
+    `::1`），并拒绝 `auth.enabled=true` 与 `ws.default_accept_auth=true` 的组合；
+    `NewWSServer` 在 auth 启用时也会忽略 `default_accept_auth`（纵深防御），测试见
+    `internal/conf/validate_ws_test.go` 与 `internal/server/ws_edge_test.go`。
 - **仍存在**：`auth.secret` 与 OAuth2 client_secret 仍未校验最小长度/熵；
   OAuth2 introspection endpoint 仍未校验 scheme；共享默认 `auth.enabled` 仍为
   `${AUTH_ENABLED:false}`（prod overlay 置 true，但单 config.yaml/默认 dev 仍
@@ -623,6 +632,13 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   SSE 路径同样在 `ctx.Middleware` 之前创建 stream 对象
   （`api/todo/v1/todo_http.pb.go:143-156`），但尚未发送响应头。项目没有在
   HTTP filter 中对 WebSocket/流式握手做认证或限流预检。
+- **同类边界（wsx `/ws`）**：模板新增的 wsx 路由经 `srv.Handle` 注册
+  （`internal/server/http.go:115-118`、`internal/server/ws.go:116-121`），完全不进入
+  一元 service middleware：Bearer 鉴权、限流、幂等、超时、tracing/metrics/慢日志
+  与统一响应信封均不适用；认证在 101 升级完成后由 wsx AUTH 帧回调执行，握手
+  阶段没有认证/限流拒绝能力，需要在前置网关或 wsx 回调中补充（详见
+  `docs/wsx.md` 的“中间件与路由边界”）。`ws.default_accept_auth` 已限定为
+  `auth.enabled=false` 的本地开发场景，避免生产默认放行。
 - **影响**：启用认证后未认证 WebSocket 客户端会先收到 `101 Switching
   Protocols`，随后才在流内收到控制帧并被关闭，而不是握手阶段返回 HTTP 401
   JSON 错误信封；限流无法拒绝或计数握手请求；认证/授权失败请求已经占用升级
@@ -631,7 +647,9 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
 - **建议**：在 HTTP filter 或路由级 pre-filter 中、`NewWebSocketServerStream`
   之前完成认证/限流/黑白名单判断，失败直接返回 HTTP 401/429 统一错误信封；
   或由模板生成自定义 WebSocket handler，先执行治理链再 Upgrade；为启用认证与
-  低限流的 WS 握手失败补充集成测试，并明确升级前/升级后的错误契约。
+  低限流的 WS 握手失败补充集成测试，并明确升级前/升级后的错误契约。对 wsx
+  `/ws` 同样应在网关层限流/鉴权，或在 wsx 升级前 preflight 与 AUTH 回调中补充
+  来源与配额控制。
 
 ### SEC-21 [中][未修复] 文件 HTTP 上传下载处理器脱离统一鉴权/限流/幂等边界
 - **证据**：`internal/pkg/file/http.go:95-141` 的 `Upload` 与 `146-181` 的
@@ -640,7 +658,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   的 `unaryMiddlewares` 只通过生成的 Kratos handler 内 `ctx.Middleware` 生效，
   对 `srv.HandleFunc`/标准 mux 注册的处理器不生效（若注册在 Kratos HTTP 服务上
   仅经过 HTTP filter 层，不经过 Kratos service middleware）。当前仓库尚未在
-  生产装配中注册 `file.HTTPHandler`（`cmd/server`、`internal/server` 无引用），
+  生产装配中注册 `file.HTTPHandler`（`cmd/kratos-wsx-layout`、`internal/server` 无引用），
   但 `docs/packages/file.md:14,193` 明确将其描述为可直接注册到 Kratos HTTP 服务
   或标准 mux 的处理器。`Download` 按 URL 路径/查询参数取任意 key，无调用者与
   对象归属校验（`file/http.go:152-157,184-194`）。
@@ -667,7 +685,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   的一致性（测试 `storage/s3_test.go:147` 覆盖 scheme 不匹配报错），
   `s3Credentials`（`134-149`）要求静态 AK/SK 成对或外部注入 `Credentials`；
   `PresignGet/PresignPut` 支持最长 7 天有效期（`storage/s3.go:17-22,316-342`）；
-  `S3Store` 尚未在 `cmd/server` 装配。
+  `S3Store` 尚未在 `cmd/kratos-wsx-layout` 装配。
 - **影响**：当前因未装配，静态凭据不会从默认配置泄露；但 proto 是公开配置
   契约，一旦按注释接入服务，`secure` 缺省 false 且允许 http endpoint 会使
   AccessKey/SecretKey/SessionToken 与对象内容以明文出站；静态密钥直接放在
@@ -734,7 +752,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
 
 ## 5. 相关文件
 
-- 入口与装配：`cmd/server/main.go`、`cmd/server/providers.go`
+- 入口与装配：`cmd/kratos-wsx-layout/main.go`、`cmd/kratos-wsx-layout/providers.go`
 - 配置：`internal/conf/conf.proto`、`internal/conf/validate.go`、`configs/config.yaml`、`config.dev.yaml`、`config.test.yaml`、`config.prod.yaml`
 - 认证：`internal/pkg/auth/auth.go`、`jwt.go`、`session.go`、`oauth2.go`、`password.go`、`sec01_test.go`、`fixes_test.go`
 - 安全与服务器：`internal/pkg/security/security.go`、`internal/server/middleware.go`、`http.go`、`grpc.go`、`stream.go`
