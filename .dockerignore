@@ -1,0 +1,6 @@
+# Build context excludes local artifacts, VCS metadata and test coverage output.
+.git
+bin/
+coverage.out
+coverage.filtered.out
+*.log

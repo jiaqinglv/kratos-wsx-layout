@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Check that deploy/k8s/configmap.yaml stays in sync with configs/.
+
+The ConfigMap embeds a full config.yaml (base + production defaults) and a
+config.prod.yaml overlay. This script deep-merges configs/config.yaml with
+configs/config.prod.yaml, deep-merges the same pair extracted from the
+ConfigMap, and compares every leaf key/value offline.
+
+A small, explicit allowlist covers intentional Kubernetes-only overrides.
+No network access or cluster is required; only python3 + PyYAML are used.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE_CONFIG = ROOT / "configs" / "config.yaml"
+PROD_CONFIG = ROOT / "configs" / "config.prod.yaml"
+CONFIGMAP = ROOT / "deploy" / "k8s" / "configmap.yaml"
+
+# Keys whose K8s values intentionally differ from configs/config.prod.yaml.
+# All other differences are treated as drift.
+ALLOWED_K8S_OVERRIDES = {
+    "tracing.endpoint": "jaeger-collector:4317",
+    "tracing.insecure": True,
+    "data.redis.addr": "redis:6379",
+}
+
+# Security/runtime keys that must be identical and explicitly safe in the
+# effective production configuration.
+REQUIRED_K8S_SAFE_VALUES = {
+    "log.format": "json",
+    "cron.enabled": True,
+    "jobs.leader_lock_enabled": True,
+    "tracing.enabled": True,
+    "tracing.insecure": True,
+    "metrics.enabled": True,
+    "metrics.path": "/metrics",
+    "auth.enabled": True,
+    "security.cors.enabled": True,
+    "security.cors.allow_credentials": False,
+    "rate_limit.enabled": True,
+    "idempotency.enabled": True,
+    "cache.kind": "memory",
+    "lock.kind": "redis",
+    "server.http.addr": "0.0.0.0:8000",
+    "server.http.timeout": "1s",
+    "server.grpc.addr": "0.0.0.0:9000",
+    "server.grpc.timeout": "2s",
+    "server.pprof": False,
+    "data.database.driver": "postgres",
+    "data.database.debug": False,
+    "data.redis.enabled": True,
+}
+
+PLACEHOLDER_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:(.*)\}$", re.DOTALL)
+
+# Values that must come from env/Secret placeholders rather than literals.
+SECRET_PLACEHOLDER_KEYS = {
+    "auth.secret",
+    "auth.oauth2.introspection_endpoint",
+    "auth.oauth2.client_id",
+    "auth.oauth2.client_secret",
+    "data.database.source",
+    "data.redis.username",
+    "data.redis.password",
+    "log.remote.endpoint",
+}
+
+
+def load_yaml(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if data is None:
+        raise ValueError(f"{path}: file is empty")
+    return data
+
+
+def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overlay.items():
+        if (
+            key in merged
+            and isinstance(merged[key], dict)
+            and isinstance(value, dict)
+        ):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def flatten(data: Any, prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if isinstance(data, dict):
+        for key, value in data.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            out.update(flatten(value, path))
+    else:
+        out[prefix] = data
+    return out
+
+
+def normalize_value(value: Any) -> Any:
+    """Resolve ${KEY:default} placeholders to their defaults for comparison."""
+    if not isinstance(value, str):
+        return value
+    match = PLACEHOLDER_RE.match(value.strip())
+    if not match:
+        return value
+    default = match.group(1)
+    lowered = default.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    if re.fullmatch(r"-?\d+", default):
+        return int(default)
+    return default
+
+
+def normalize_flat(flat: dict[str, Any]) -> dict[str, Any]:
+    return {key: normalize_value(value) for key, value in flat.items()}
+
+
+def duration_seconds(value: str) -> float:
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(value).strip())
+    if not match:
+        raise ValueError(f"unsupported duration format: {value!r} (expected Ns)")
+    return float(match.group(1))
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    try:
+        cm = load_yaml(CONFIGMAP)
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"check-configmap: failed to load {CONFIGMAP}: {exc}", file=sys.stderr)
+        return 1
+
+    if cm.get("kind") != "ConfigMap":
+        errors.append(f"{CONFIGMAP}: kind must be ConfigMap, got {cm.get('kind')!r}")
+    if cm.get("metadata", {}).get("name") != "kratos-layout-config":
+        errors.append(
+            f"{CONFIGMAP}: metadata.name must be kratos-layout-config, "
+            f"got {cm.get('metadata', {}).get('name')!r}"
+        )
+
+    data = cm.get("data")
+    if not isinstance(data, dict):
+        print(f"check-configmap: {CONFIGMAP}: missing data map", file=sys.stderr)
+        return 1
+    for required in ("config.yaml", "config.prod.yaml"):
+        if not isinstance(data.get(required), str):
+            errors.append(f"{CONFIGMAP}: data.{required} must be an embedded YAML string")
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    try:
+        base = load_yaml(BASE_CONFIG)
+        prod = load_yaml(PROD_CONFIG)
+        cm_base = yaml.safe_load(data["config.yaml"])
+        cm_prod = yaml.safe_load(data["config.prod.yaml"])
+        if not all(isinstance(x, dict) for x in (base, prod, cm_base, cm_prod)):
+            raise ValueError("configuration documents must be YAML mappings")
+    except Exception as exc:
+        print(f"check-configmap: failed to parse configuration: {exc}", file=sys.stderr)
+        return 1
+
+    raw_expected = flatten(deep_merge(base, prod))
+    raw_actual = flatten(deep_merge(cm_base, cm_prod))
+    expected = normalize_flat(raw_expected)
+    actual = normalize_flat(raw_actual)
+
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    for key in missing:
+        errors.append(f"ConfigMap is missing key {key!r} (expected {expected[key]!r})")
+    for key in extra:
+        errors.append(f"ConfigMap has unexpected key {key!r} (value {actual[key]!r})")
+
+    for key in sorted(set(expected) & set(actual)):
+        if expected[key] == actual[key]:
+            continue
+        if key in ALLOWED_K8S_OVERRIDES:
+            if actual[key] != ALLOWED_K8S_OVERRIDES[key]:
+                errors.append(
+                    f"K8s override {key!r} must be {ALLOWED_K8S_OVERRIDES[key]!r}, "
+                    f"got {actual[key]!r}"
+                )
+            continue
+        errors.append(
+            f"ConfigMap drift for {key!r}: configs/prod={expected[key]!r}, "
+            f"ConfigMap={actual[key]!r}"
+        )
+
+    for key, want in REQUIRED_K8S_SAFE_VALUES.items():
+        if actual.get(key) != want:
+            errors.append(
+                f"ConfigMap safety check failed for {key!r}: want {want!r}, "
+                f"got {actual.get(key)!r}"
+            )
+
+    # The production whitelist must stay aligned between the repo config and
+    # the ConfigMap; this is already covered by the full key comparison above,
+    # but list contents are checked explicitly because flatten treats them as
+    # a single leaf.
+    if expected.get("auth.whitelist") != actual.get("auth.whitelist"):
+        errors.append("ConfigMap drift for auth.whitelist")
+
+    # jobs.lock_ttl must be greater than jobs.timeout (design invariant).
+    try:
+        lock_ttl = duration_seconds(actual.get("jobs.lock_ttl"))
+        timeout = duration_seconds(actual.get("jobs.timeout"))
+        if lock_ttl <= timeout:
+            errors.append(
+                f"jobs.lock_ttl ({actual.get('jobs.lock_ttl')}) must be greater "
+                f"than jobs.timeout ({actual.get('jobs.timeout')})"
+            )
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    # Secrets must be injected via placeholders, never literal values.
+    for label, values in (("configs", raw_expected), ("ConfigMap", raw_actual)):
+        for key in sorted(SECRET_PLACEHOLDER_KEYS):
+            value = values.get(key)
+            if value in (None, ""):
+                continue
+            if not isinstance(value, str) or not PLACEHOLDER_RE.match(value.strip()):
+                errors.append(
+                    f"{label}: {key!r} must be an env placeholder like ${{KEY:default}}, "
+                    f"got a literal value"
+                )
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(
+            f"check-configmap: FAILED with {len(errors)} problem(s)",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"check-configmap: OK ({len(actual)} keys compared, "
+        f"{len(ALLOWED_K8S_OVERRIDES)} documented K8s overrides)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

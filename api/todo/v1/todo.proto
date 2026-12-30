@@ -1,0 +1,233 @@
+syntax = "proto3";
+
+package todo.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "kratos-wsx-layout/api/todo/v1;v1";
+option java_multiple_files = true;
+option java_package = "io.grpc.examples.todo.v1";
+option java_outer_classname = "TodoProto";
+
+// TodoService 提供管理 Todo 项的简单 CRUD 示例。
+// 演示一元 RPC、服务端流和双向流 RPC，以及 AIP 风格的列表过滤、排序和分页。
+service TodoService {
+  // CreateTodo 创建新的 Todo 项并返回持久化记录，其中包含服务端赋值的 id、
+  // created_at 和 updated_at。
+  // 请求负载校验失败时返回 INVALID_ARGUMENT。
+  rpc CreateTodo (CreateTodoRequest) returns (Todo) {
+    option (google.api.http) = {
+      post: "/v1/todos/create"
+      body: "todo"
+    };
+  }
+
+  // ListTodos 返回一页 Todo 项，可选过滤和排序。
+  // 使用 TodoSet 中的 next_page_token 获取后续页。
+  // filter、order_by 或 page_token 格式错误时返回 INVALID_ARGUMENT。
+  rpc ListTodos (ListTodosRequest) returns (TodoSet) {
+    option (google.api.http) = {
+      get: "/v1/todos/list"
+    };
+  }
+
+  // WatchTodos 打开服务端流，返回匹配给定过滤和排序条件的一页 Todo 快照。
+  // 每个 Todo 作为 action 为 `snapshot` 的 TodoEvent 发送，发送完毕后流结束。
+  // filter、order_by 或 page_token 格式错误时返回 INVALID_ARGUMENT。
+  rpc WatchTodos (WatchTodosRequest) returns (stream TodoEvent) {
+    option (google.api.http) = {
+      get: "/v1/todos/watch"
+    };
+  }
+
+  // SyncTodos 打开双向流用于双向同步。
+  // 客户端发送描述本地变更的 SyncTodoRequest 消息，
+  // 服务端返回反映结果状态的 TodoEvent 消息（action 为 `created`、`updated`
+  // 或 `deleted`）。
+  // 流会保持打开，直到任一方关闭。HTTP 传输使用 WebSocket GET 握手，
+  // 消息通过 WebSocket 帧交换；帧负载 schema 在 OpenAPI 的 `x-websocket`
+  // 扩展中描述。
+  //
+  // Kratos HTTP 传输对双向流始终注册 GET WebSocket 路由；这里使用
+  // post + body 声明确保生成器提取帧负载 schema 且不产生 GET body 警告，
+  // OpenAPI 后处理会将操作归一化为实际使用的 GET 握手。
+  rpc SyncTodos (stream SyncTodoRequest) returns (stream TodoEvent) {
+    option (google.api.http) = {
+      post: "/v1/todos/sync"
+      body: "*"
+    };
+  }
+
+  // GetTodo 按 id 返回单个 Todo 项。
+  // 指定 id 的 Todo 不存在时返回 NOT_FOUND。
+  rpc GetTodo (GetTodoRequest) returns (Todo) {
+    option (google.api.http) = {
+      get: "/v1/todos/{id}"
+    };
+  }
+
+  // UpdateTodo 使用 FieldMask 对已有 Todo 项执行部分更新。
+  // 只有 update_mask 中列出的字段会被覆盖，其他字段保持不变。
+  // 目标 Todo 不存在时返回 NOT_FOUND；
+  // update_mask 引用未知字段时返回 INVALID_ARGUMENT。
+  rpc UpdateTodo (UpdateTodoRequest) returns (Todo) {
+    option (google.api.http) = {
+      put: "/v1/todos/update"
+      body: "todo"
+    };
+  }
+
+  // DeleteTodo 按 id 软删除 Todo 项。记录仍保留在服务端，
+  // 但不再出现在 GetTodo 或 ListTodos 结果中。
+  // 指定 id 的 Todo 不存在时返回 NOT_FOUND。
+  rpc DeleteTodo (DeleteTodoRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {
+      delete: "/v1/todos/{id}"
+    };
+  }
+}
+
+// TodoStatus 表示 Todo 项的生命周期状态。
+enum TodoStatus {
+  // 默认值，服务端不会返回。
+  TODO_STATUS_UNSPECIFIED = 0;
+  // 该项有效，并会出现在读取结果中。
+  TODO_STATUS_ACTIVE = 1;
+  // 该项已软删除：记录仍保留在服务端，
+  // 但不再出现在 GetTodo 或 ListTodos 结果中。
+  TODO_STATUS_DELETED = 2;
+}
+
+// Todo 是 Todo 项的规范表示。
+message Todo {
+  // 应用生成的 UUIDv7 标识符。创建时只读。
+  string id = 1;
+  // 简短的可读标题。
+  string title = 2 [(buf.validate.field).string.max_len = 200];
+  // Todo 项的详细描述或备注。
+  string content = 3 [(buf.validate.field).string.max_len = 4000];
+  // Todo 项是否已完成。
+  bool completed = 4;
+  // Todo 项的创建时间。由服务端赋值，只读。
+  google.protobuf.Timestamp created_at = 5;
+  // Todo 项的最后修改时间。由服务端赋值，只读。
+  google.protobuf.Timestamp updated_at = 6;
+  // 生命周期状态。由服务端赋值，只读：
+  // 调用 DeleteTodo 将项移动到 TODO_STATUS_DELETED。
+  TodoStatus status = 7;
+}
+
+// TodoSet 是 ListTodos 返回的分页 Todo 项集合。
+message TodoSet {
+  // 按 ListTodosRequest.order_by 请求顺序排列的一页 Todo 项。
+  repeated Todo todos = 1;
+  // 用于通过 ListTodosRequest.page_token 获取下一页的令牌。
+  // 没有更多结果时为空。
+  string next_page_token = 2;
+}
+
+// CreateTodoRequest 是 TodoService.CreateTodo 的输入。
+message CreateTodoRequest {
+  // 要创建的 Todo 项。输入中的 id、created_at 和 updated_at 字段
+  // 会被忽略，并由服务端在响应中填充。
+  Todo todo = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// GetTodoRequest 是 TodoService.GetTodo 的输入。
+message GetTodoRequest {
+  // 要获取的 Todo 项的唯一标识符。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// ListTodosRequest 是 TodoService.ListTodos 的输入。
+message ListTodosRequest {
+  // 可选。单页返回的最大 Todo 项数量。
+  // 未设置或超出范围时，服务端会应用默认值和上限。
+  int32 page_size = 1;
+  // 可选。上一次响应中 next_page_token 的值，用于获取下一页。
+  // 留空表示请求第一页。
+  string page_token = 2;
+  // 可选。标准列表过滤表达式。
+  // 支持的字段：
+  //    * `title`（例如 `title:"bug"`）
+  //    * `content`（例如 `content:"docs"`）
+  //    * `completed`（例如 `completed` 或 `NOT completed`）
+  //    * `created_at` 范围（例如 `created_at>="2026-01-01T00:00:00Z"`）
+  string filter = 3;
+  // 可选。逗号分隔的排序字段列表。
+  // 支持的字段：
+  //    * `id`
+  //    * `title`
+  //    * `created_at`
+  //    * `updated_at`
+  // 在字段后附加 ` desc` 表示降序，例如 `created_at desc`。
+  // 未指定方向时默认为升序。
+  string order_by = 4;
+}
+
+// UpdateTodoRequest 是 TodoService.UpdateTodo 的输入。
+message UpdateTodoRequest {
+  // 携带新字段值的 Todo。todo.id 用于确定目标记录，必须设置。
+  Todo todo = 1 [(google.api.field_behavior) = REQUIRED];
+  // 要覆盖的 todo 字段路径集合。未列出的字段保持不变。
+  // 使用单个路径 `*` 可替换所有可变字段。
+  google.protobuf.FieldMask update_mask = 2 [(google.api.field_behavior) = REQUIRED];
+}
+
+// DeleteTodoRequest 是 TodoService.DeleteTodo 的输入。
+message DeleteTodoRequest {
+  // 要删除的 Todo 项的唯一标识符。
+  string id = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.uuid = true
+  ];
+}
+
+// WatchTodosRequest 是 TodoService.WatchTodos 的输入。
+// 用于选择流式快照返回哪些 Todo 项。
+message WatchTodosRequest {
+  // 可选。单次快照返回的最大 Todo 项数量。
+  // 未设置或超出范围时，服务端会应用默认值和上限。
+  int32 page_size = 1;
+  // 可选。用于从之前快照位置继续的页令牌，格式同 ListTodosRequest.page_token。
+  string page_token = 2;
+  // 可选。列表过滤表达式，语法同 ListTodosRequest.filter。
+  string filter = 3;
+  // 可选。排序规范，语法同 ListTodosRequest.order_by。
+  string order_by = 4;
+}
+
+// SyncTodoRequest 是 SyncTodos 双向流中的单条客户端消息。
+// action 字段选择在服务端执行的操作。
+message SyncTodoRequest {
+  // 要执行的操作，取值为 `create`、`update` 或 `delete`。
+  string action = 1;
+  // `create` 和 `update` 操作的负载，`delete` 操作忽略。
+  Todo todo = 2;
+  // 目标 Todo 的标识符，`delete` 和 `update` 操作必须提供。
+  string id = 3;
+  // `update` 操作用于限制覆盖字段的 FieldMask，
+  // `create` 和 `delete` 操作忽略。
+  google.protobuf.FieldMask update_mask = 4;
+}
+
+// TodoEvent 是描述 Todo 项快照或变更的服务端消息，
+// 由 WatchTodos（action 为 `snapshot`）和 SyncTodos（action 为 `created`、
+// `updated` 或 `deleted`）流发送。
+message TodoEvent {
+  // 事件类型：WatchTodos 快照为 `snapshot`，SyncTodos 变更为
+  // `created`、`updated` 或 `deleted`。
+  string action = 1;
+  // 变更后的 Todo 项。对于 `deleted` 事件，只有 id 字段保证有值。
+  Todo todo = 2;
+  // 服务端观察到变更的时间。
+  google.protobuf.Timestamp event_time = 3;
+}

@@ -1,0 +1,23 @@
+# 测试环境覆盖：独立端口，关闭 Cron 与 Tracing。
+log:
+  level: info
+  format: text
+  add_source: false
+cron:
+  enabled: false
+tracing:
+  enabled: false
+server:
+  http:
+    # 与 dev/prod 端口隔离，避免本地并行启动冲突
+    addr: 0.0.0.0:8001
+  grpc:
+    # 与 HTTP 测试端口对应的 gRPC 端口
+    addr: 0.0.0.0:9001
+# 测试环境同样关闭 auth，WebSocket 示例连接默认通过认证
+ws:
+  default_accept_auth: true
+data:
+  database:
+    source: ${DATABASE_SOURCE:}
+    debug: true

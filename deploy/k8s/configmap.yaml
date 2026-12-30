@@ -1,0 +1,215 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kratos-layout-config
+data:
+  config.yaml: |
+    # 生产默认配置；敏感值由 StatefulSet 中的环境变量/Secret 注入
+    # 修改后需重启/滚动 StatefulSet（仅 log.level 支持运行期热更新）
+    # 与 configs/config.yaml + configs/config.prod.yaml 的一致性由
+    # `make check-configmap` 在 CI 校验
+    log:
+      level: info
+      format: json
+      add_source: false
+      redact: true
+      redact_keys:
+        - password
+        - token
+        - secret
+        - authorization
+        - cookie
+      sample_ratio: 0
+      slow_threshold: 0.5s
+      file:
+        path: ""
+        max_size_mb: 100
+        max_backups: 3
+        max_age_days: 28
+        compress: true
+      remote:
+        enabled: false
+        endpoint: ${LOG_REMOTE_ENDPOINT:}
+        insecure: true
+        timeout: 2s
+    pool:
+      size: 100
+      pre_alloc: false
+      nonblocking: false
+      max_blocking_tasks: 0
+    cron:
+      enabled: true
+      location: Asia/Shanghai
+    jobs:
+      leader_lock_enabled: true
+      lock_ttl: 55s
+      timeout: 30s
+      max_retries: 2
+      retry_backoff: 0.1s
+    tracing:
+      # OTLP gRPC Collector 地址由 TRACING_ENDPOINT 覆盖
+      enabled: true
+      endpoint: ${TRACING_ENDPOINT:jaeger-collector:4317}
+      # 集群内 Jaeger OTLP gRPC 默认明文（4317），依赖受信网络链路；
+      # configs/config.prod.yaml 等外部生产配置默认 insecure: false（TLS），
+      # 此处仅为 K8s 示例覆盖；若接入启用 TLS 的 Collector，改为 false 并确保系统可信 CA 可校验其证书。
+      insecure: true
+      sample_ratio: 0.1
+    metrics:
+      enabled: true
+      path: /metrics
+      namespace: kratos
+    auth:
+      # 鉴权开启时 JWT_SECRET 必须由 Secret 注入
+      enabled: true
+      issuer: kratos-layout
+      secret: ${JWT_SECRET:}
+      ttl: 3600s
+      # 探针、指标与文档端点免鉴权
+      whitelist:
+        - /healthz
+        - /readyz
+        - /metrics
+        - /docs
+        - /swagger
+        - /openapi.yaml
+        - /debug/pprof
+        - /grpc.health.v1.Health/*
+        - /grpc.reflection.v1alpha.ServerReflection/*
+        - /grpc.reflection.v1.ServerReflection/*
+      session_enabled: true
+      session_ttl: 86400s
+      oauth2:
+        enabled: false
+        introspection_endpoint: ${OAUTH2_INTROSPECTION_ENDPOINT:}
+        client_id: ${OAUTH2_CLIENT_ID:}
+        client_secret: ${OAUTH2_CLIENT_SECRET:}
+        timeout: 2s
+    security:
+      cors:
+        enabled: true
+        # 留空拒绝所有跨域请求；"*" 表示允许任意来源，但不能与 allow_credentials 同时启用
+        allowed_origins:
+          - "*"
+        allowed_methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - OPTIONS
+        allowed_headers:
+          - Content-Type
+          - Authorization
+          - Idempotency-Key
+          - X-Request-ID
+          - x-md-global-
+        # 与 "*" 来源同时配置会在启动校验中失败
+        allow_credentials: false
+        max_age: 600s
+      request_id:
+        enabled: true
+        header: X-Request-ID
+      metadata:
+        propagated_prefixes:
+          - x-md-
+        strip_headers:
+          - cookie
+          - set-cookie
+      # 可信反向代理 IP 或 CIDR 列表；仅来自这些地址的代理头会被采信
+      trusted_proxies: []
+    rate_limit:
+      enabled: true
+      qps: 100
+      burst: 200
+    idempotency:
+      enabled: true
+      required: false
+      ttl: 600s
+      methods: []
+    client:
+      timeout: 2s
+      max_retries: 2
+      retry_backoff: 0.1s
+      breaker_enabled: true
+      breaker_threshold: 5
+      breaker_timeout: 30s
+      user_agent: kratos-layout
+    registry:
+      kind: direct
+      nodes: []
+      dns_name: ""
+      dns_port: 0
+      refresh_interval: 30s
+    cache:
+      kind: memory
+      ttl: 300s
+      negative_ttl: 30s
+    lock:
+      # 多副本 Cron 依赖 Redis 共享锁，避免每个 Pod 重复执行
+      kind: redis
+      ttl: 30s
+    mq:
+      enabled: false
+      kind: memory
+      concurrency: 4
+      max_retries: 3
+      retry_backoff: 0.2s
+      dead_letter_topic: dead-letter
+    ws:
+      enabled: ${WS_ENABLED:true}
+      path: /ws
+      addr: 127.0.0.1:0
+      protocol_version: auto
+      max_connections: 10000
+      max_message_size: 4194304
+      enable_heartbeat: true
+      heartbeat_sleep_time: 1000
+      heartbeat_time_seconds: 5
+      idle_timeout: 60
+      send_queue_size: 256
+      write_timeout_seconds: 10
+      auth_timeout_seconds: 10
+      allow_all_origins: false
+      default_accept_auth: false
+    server:
+      http:
+        addr: 0.0.0.0:8000
+        timeout: 1s
+      grpc:
+        addr: 0.0.0.0:9000
+        # gRPC 一元业务请求超时；gRPC health Check/List 跳过该超时，
+        # 使用 health.Checker 自身的 2s 探针超时
+        timeout: 2s
+      pprof: false
+    data:
+      snowflake:
+        # 本地单实例默认 0；StatefulSet 通过 pod-index 为每个 Pod 注入唯一值
+        node: ${SNOWFLAKE_NODE:0}
+        epoch_millis: 0
+      # 数据库结构/数据由人工执行 SQL 维护，无自动迁移
+      database:
+        driver: postgres
+        source: ${DATABASE_SOURCE:}
+        debug: false
+        max_idle_conns: 10
+        max_open_conns: 100
+        conn_max_lifetime: 1800s
+        conn_max_idle_time: 300s
+      redis:
+        enabled: ${REDIS_ENABLED:true}
+        network: tcp
+        addr: ${REDIS_ADDR:redis:6379}
+        read_timeout: 0.2s
+        write_timeout: 0.2s
+        username: ${REDIS_USERNAME:}
+        password: ${REDIS_PASSWORD:}
+        db: 0
+        pool_size: 10
+  config.prod.yaml: |
+    log:
+      format: json
+    server:
+      pprof: false
+    auth:
+      # 鉴权开启时 JWT_SECRET 必须由 Secret 注入
+      enabled: true

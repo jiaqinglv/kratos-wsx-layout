@@ -1,0 +1,11 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kratos-layout
+spec:
+  # 节点 drain 等主动驱逐期间至少保留一个副本可用；
+  # StatefulSet 滚动更新不受 PDB 限制，但 replicas: 2 仍保留 1 个可用副本。
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: kratos-layout

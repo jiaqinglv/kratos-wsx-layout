@@ -1,0 +1,448 @@
+# Generated with protoc-gen-openapi
+# https://github.com/google/gnostic/tree/master/cmd/protoc-gen-openapi
+
+openapi: 3.0.3
+info:
+    title: TodoService API
+    description: |-
+        TodoService 提供管理 Todo 项的简单 CRUD 示例。
+         演示一元 RPC、服务端流和双向流 RPC，以及 AIP 风格的列表过滤、排序和分页。
+    version: 0.0.1
+paths:
+    /v1/todos/create:
+        post:
+            tags:
+                - TodoService
+            description: |-
+                CreateTodo 创建新的 Todo 项并返回持久化记录，其中包含服务端赋值的 id、
+                 created_at 和 updated_at。
+                 请求负载校验失败时返回 INVALID_ARGUMENT。
+            operationId: TodoService_CreateTodo
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/todo.v1.Todo'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/response.Envelope'
+                                    - type: object
+                                      properties:
+                                        data:
+                                            $ref: '#/components/schemas/todo.v1.Todo'
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+    /v1/todos/list:
+        get:
+            tags:
+                - TodoService
+            description: |-
+                ListTodos 返回一页 Todo 项，可选过滤和排序。
+                 使用 TodoSet 中的 next_page_token 获取后续页。
+                 filter、order_by 或 page_token 格式错误时返回 INVALID_ARGUMENT。
+            operationId: TodoService_ListTodos
+            parameters:
+                - name: pageSize
+                  in: query
+                  description: |-
+                    可选。单页返回的最大 Todo 项数量。
+                     未设置或超出范围时，服务端会应用默认值和上限。
+                  schema:
+                    type: integer
+                    format: int32
+                - name: pageToken
+                  in: query
+                  description: |-
+                    可选。上一次响应中 next_page_token 的值，用于获取下一页。
+                     留空表示请求第一页。
+                  schema:
+                    type: string
+                - name: filter
+                  in: query
+                  description: |-
+                    可选。标准列表过滤表达式。
+                     支持的字段：
+                        * `title`（例如 `title:"bug"`）
+                        * `content`（例如 `content:"docs"`）
+                        * `completed`（例如 `completed` 或 `NOT completed`）
+                        * `created_at` 范围（例如 `created_at>="2026-01-01T00:00:00Z"`）
+                  schema:
+                    type: string
+                - name: orderBy
+                  in: query
+                  description: |-
+                    可选。逗号分隔的排序字段列表。
+                     支持的字段：
+                        * `id`
+                        * `title`
+                        * `created_at`
+                        * `updated_at`
+                     在字段后附加 ` desc` 表示降序，例如 `created_at desc`。
+                     未指定方向时默认为升序。
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/response.Envelope'
+                                    - type: object
+                                      properties:
+                                        data:
+                                            $ref: '#/components/schemas/todo.v1.TodoSet'
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+    /v1/todos/sync:
+        get:
+            tags:
+                - TodoService
+            description: |-
+                SyncTodos 打开双向流用于双向同步。
+                 客户端发送描述本地变更的 SyncTodoRequest 消息，
+                 服务端返回反映结果状态的 TodoEvent 消息（action 为 `created`、`updated`
+                 或 `deleted`）。
+                 流会保持打开，直到任一方关闭。HTTP 传输使用 WebSocket GET 握手，
+                 消息通过 WebSocket 帧交换；帧负载 schema 在 OpenAPI 的 `x-websocket`
+                 扩展中描述。
+
+                 Kratos HTTP 传输对双向流始终注册 GET WebSocket 路由；这里使用
+                 post + body 声明确保生成器提取帧负载 schema 且不产生 GET body 警告，
+                 OpenAPI 后处理会将操作归一化为实际使用的 GET 握手。
+            operationId: TodoService_SyncTodos
+            responses:
+                101:
+                    description: WebSocket 升级响应；握手为 GET，升级后通过 WebSocket 帧交换流式消息，帧负载 schema 见 x-websocket。
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+            x-websocket:
+                description: WebSocket 握手后的帧负载 schema；握手使用 GET，消息以 application/protojson 文本帧双向交换。
+                request:
+                    $ref: '#/components/schemas/todo.v1.SyncTodoRequest'
+                response:
+                    $ref: '#/components/schemas/todo.v1.TodoEvent'
+    /v1/todos/update:
+        put:
+            tags:
+                - TodoService
+            description: |-
+                UpdateTodo 使用 FieldMask 对已有 Todo 项执行部分更新。
+                 只有 update_mask 中列出的字段会被覆盖，其他字段保持不变。
+                 目标 Todo 不存在时返回 NOT_FOUND；
+                 update_mask 引用未知字段时返回 INVALID_ARGUMENT。
+            operationId: TodoService_UpdateTodo
+            parameters:
+                - name: updateMask
+                  in: query
+                  description: |-
+                    要覆盖的 todo 字段路径集合。未列出的字段保持不变。
+                     使用单个路径 `*` 可替换所有可变字段。
+                  schema:
+                    type: string
+                    format: field-mask
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/todo.v1.Todo'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/response.Envelope'
+                                    - type: object
+                                      properties:
+                                        data:
+                                            $ref: '#/components/schemas/todo.v1.Todo'
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+    /v1/todos/watch:
+        get:
+            tags:
+                - TodoService
+            description: |-
+                WatchTodos 打开服务端流，返回匹配给定过滤和排序条件的一页 Todo 快照。
+                 每个 Todo 作为 action 为 `snapshot` 的 TodoEvent 发送，发送完毕后流结束。
+                 filter、order_by 或 page_token 格式错误时返回 INVALID_ARGUMENT。
+            operationId: TodoService_WatchTodos
+            parameters:
+                - name: pageSize
+                  in: query
+                  description: |-
+                    可选。单次快照返回的最大 Todo 项数量。
+                     未设置或超出范围时，服务端会应用默认值和上限。
+                  schema:
+                    type: integer
+                    format: int32
+                - name: pageToken
+                  in: query
+                  description: 可选。用于从之前快照位置继续的页令牌，格式同 ListTodosRequest.page_token。
+                  schema:
+                    type: string
+                - name: filter
+                  in: query
+                  description: 可选。列表过滤表达式，语法同 ListTodosRequest.filter。
+                  schema:
+                    type: string
+                - name: orderBy
+                  in: query
+                  description: 可选。排序规范，语法同 ListTodosRequest.order_by。
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: SSE 事件流；事件负载为 TodoEvent，流内错误以 SSE error 事件发送。
+                    content:
+                        text/event-stream:
+                            schema:
+                                $ref: '#/components/schemas/todo.v1.TodoEvent'
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+    /v1/todos/{id}:
+        get:
+            tags:
+                - TodoService
+            description: |-
+                GetTodo 按 id 返回单个 Todo 项。
+                 指定 id 的 Todo 不存在时返回 NOT_FOUND。
+            operationId: TodoService_GetTodo
+            parameters:
+                - name: id
+                  in: path
+                  description: 要获取的 Todo 项的唯一标识符。
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/response.Envelope'
+                                    - type: object
+                                      properties:
+                                        data:
+                                            $ref: '#/components/schemas/todo.v1.Todo'
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+        delete:
+            tags:
+                - TodoService
+            description: |-
+                DeleteTodo 按 id 软删除 Todo 项。记录仍保留在服务端，
+                 但不再出现在 GetTodo 或 ListTodos 结果中。
+                 指定 id 的 Todo 不存在时返回 NOT_FOUND。
+            operationId: TodoService_DeleteTodo
+            parameters:
+                - name: id
+                  in: path
+                  description: 要删除的 Todo 项的唯一标识符。
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                allOf:
+                                    - $ref: '#/components/schemas/response.Envelope'
+                                    - type: object
+                                      properties:
+                                        data:
+                                            type: object
+                default:
+                    description: 统一错误响应，data 包含 reason/message 及错误 metadata，meta 仅保留请求级元数据。
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/response.Error'
+components:
+    schemas:
+        todo.v1.SyncTodoRequest:
+            type: object
+            properties:
+                action:
+                    type: string
+                    description: 要执行的操作，取值为 `create`、`update` 或 `delete`。
+                todo:
+                    allOf:
+                        - $ref: '#/components/schemas/todo.v1.Todo'
+                    description: '`create` 和 `update` 操作的负载，`delete` 操作忽略。'
+                id:
+                    type: string
+                    description: 目标 Todo 的标识符，`delete` 和 `update` 操作必须提供。
+                updateMask:
+                    type: string
+                    description: |-
+                        `update` 操作用于限制覆盖字段的 FieldMask，
+                         `create` 和 `delete` 操作忽略。
+                    format: field-mask
+            description: |-
+                SyncTodoRequest 是 SyncTodos 双向流中的单条客户端消息。
+                 action 字段选择在服务端执行的操作。
+        todo.v1.Todo:
+            type: object
+            properties:
+                id:
+                    type: string
+                    description: 应用生成的 UUIDv7 标识符。创建时只读。
+                title:
+                    type: string
+                    description: 简短的可读标题。
+                content:
+                    type: string
+                    description: Todo 项的详细描述或备注。
+                completed:
+                    type: boolean
+                    description: Todo 项是否已完成。
+                createdAt:
+                    type: string
+                    description: Todo 项的创建时间。由服务端赋值，只读。
+                    format: date-time
+                updatedAt:
+                    type: string
+                    description: Todo 项的最后修改时间。由服务端赋值，只读。
+                    format: date-time
+                status:
+                    type: integer
+                    description: |-
+                        生命周期状态。由服务端赋值，只读：
+                         调用 DeleteTodo 将项移动到 TODO_STATUS_DELETED。
+                    format: enum
+            description: Todo 是 Todo 项的规范表示。
+        todo.v1.TodoEvent:
+            type: object
+            properties:
+                action:
+                    type: string
+                    description: |-
+                        事件类型：WatchTodos 快照为 `snapshot`，SyncTodos 变更为
+                         `created`、`updated` 或 `deleted`。
+                todo:
+                    allOf:
+                        - $ref: '#/components/schemas/todo.v1.Todo'
+                    description: 变更后的 Todo 项。对于 `deleted` 事件，只有 id 字段保证有值。
+                eventTime:
+                    type: string
+                    description: 服务端观察到变更的时间。
+                    format: date-time
+            description: |-
+                TodoEvent 是描述 Todo 项快照或变更的服务端消息，
+                 由 WatchTodos（action 为 `snapshot`）和 SyncTodos（action 为 `created`、
+                 `updated` 或 `deleted`）流发送。
+        todo.v1.TodoSet:
+            type: object
+            properties:
+                todos:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/todo.v1.Todo'
+                    description: 按 ListTodosRequest.order_by 请求顺序排列的一页 Todo 项。
+                nextPageToken:
+                    type: string
+                    description: |-
+                        用于通过 ListTodosRequest.page_token 获取下一页的令牌。
+                         没有更多结果时为空。
+            description: TodoSet 是 ListTodos 返回的分页 Todo 项集合。
+        response.Envelope:
+            type: object
+            description: 统一 HTTP 响应封装。成功时 status 为 true；错误时 status 为 false，data 为错误对象。
+            required:
+                - code
+                - status
+                - meta
+                - data
+            properties:
+                code:
+                    type: integer
+                    format: int32
+                    description: 状态码，与 HTTP 状态码一致。
+                status:
+                    type: boolean
+                    description: 请求是否成功。
+                meta:
+                    type: object
+                    additionalProperties: true
+                    description: 请求级元数据；成功/错误时均可包含可用的 request_id、trace_id。
+                data:
+                    description: 业务数据；错误时为 data 错误对象。
+                    nullable: true
+        response.Error:
+            type: object
+            description: 统一 HTTP 错误响应。
+            required:
+                - code
+                - status
+                - meta
+                - data
+            properties:
+                code:
+                    type: integer
+                    format: int32
+                status:
+                    type: boolean
+                meta:
+                    type: object
+                    description: 请求级元数据（request_id、trace_id 等），不包含错误信息。
+                    additionalProperties: true
+                data:
+                    type: object
+                    description: 错误信息；reason 为稳定机器码，message 可本地化。
+                    required:
+                        - reason
+                        - message
+                    properties:
+                        reason:
+                            type: string
+                            description: 机器可读的稳定错误原因。
+                        message:
+                            type: string
+                            description: 可读错误消息，可由服务端/网关按语言本地化。
+                        metadata:
+                            type: object
+                            additionalProperties:
+                                type: string
+                                description:
+                            description: 可选结构化错误元数据（如 field、rule、retry_after）。
+tags:
+    - name: TodoService

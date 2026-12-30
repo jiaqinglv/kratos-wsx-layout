@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Offline structural checks for deploy/k8s manifests.
+
+Verifies kustomization references, PDB, topology spread/anti-affinity and the
+baseline container security settings without requiring a cluster.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+K8S_DIR = ROOT / "deploy" / "k8s"
+
+
+def load_docs(path: Path) -> list[dict[str, Any]]:
+    with path.open("r", encoding="utf-8") as fh:
+        docs = [doc for doc in yaml.safe_load_all(fh) if doc is not None]
+    for doc in docs:
+        if not isinstance(doc, dict):
+            raise ValueError(f"{path}: every YAML document must be a mapping")
+    return docs
+
+
+def find_docs(docs: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    return [doc for doc in docs if doc.get("kind") == kind]
+
+
+def main() -> int:
+    errors: list[str] = []
+    all_docs: list[dict[str, Any]] = []
+
+    kustomization_path = K8S_DIR / "kustomization.yaml"
+    try:
+        kustomization = yaml.safe_load(kustomization_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"check-k8s: failed to load {kustomization_path}: {exc}", file=sys.stderr)
+        return 1
+
+    resources = kustomization.get("resources", [])
+    if not isinstance(resources, list) or not resources:
+        errors.append(f"{kustomization_path}: resources must be a non-empty list")
+        resources = []
+    resource_names = {Path(str(item)).name for item in resources}
+    for item in resources:
+        target = K8S_DIR / str(item)
+        if not target.is_file():
+            errors.append(f"{kustomization_path}: referenced resource {item!r} does not exist")
+
+    for path in sorted(K8S_DIR.glob("*.yaml")):
+        if path.name == "kustomization.yaml":
+            continue
+        if path.name not in resource_names:
+            errors.append(f"{path.name} exists but is not listed in kustomization.yaml")
+        try:
+            all_docs.extend(load_docs(path))
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
+
+    statefulsets = find_docs(all_docs, "StatefulSet")
+    if len(statefulsets) != 1:
+        errors.append(f"expected exactly one StatefulSet, found {len(statefulsets)}")
+        sts: dict[str, Any] = statefulsets[0] if statefulsets else {}
+    else:
+        sts = statefulsets[0]
+
+    pod_spec = sts.get("spec", {}).get("template", {}).get("spec", {})
+    pod_labels = sts.get("spec", {}).get("template", {}).get("metadata", {}).get("labels", {})
+    replicas = sts.get("spec", {}).get("replicas", 1)
+    if not isinstance(replicas, int) or replicas < 1:
+        errors.append("StatefulSet replicas must be a positive integer")
+
+    if not pod_spec.get("automountServiceAccountToken") is False:
+        errors.append("StatefulSet must disable automountServiceAccountToken")
+    pod_sc = pod_spec.get("securityContext", {})
+    if pod_sc.get("runAsNonRoot") is not True:
+        errors.append("StatefulSet pod securityContext.runAsNonRoot must be true")
+
+    # Disruption budget must select the same pods and keep at least one up.
+    pdbs = find_docs(all_docs, "PodDisruptionBudget")
+    if not pdbs:
+        errors.append("PodDisruptionBudget is missing")
+    else:
+        pdb = pdbs[0]
+        pdb_selector = pdb.get("spec", {}).get("selector", {}).get("matchLabels", {})
+        if not pod_labels or any(pdb_selector.get(k) != v for k, v in pod_labels.items()):
+            errors.append("PodDisruptionBudget selector does not match StatefulSet labels")
+        min_available = pdb.get("spec", {}).get("minAvailable")
+        if not isinstance(min_available, int) or min_available < 1:
+            errors.append("PodDisruptionBudget minAvailable must be >= 1")
+        if replicas > 1 and isinstance(min_available, int) and min_available >= replicas:
+            errors.append("PodDisruptionBudget minAvailable must be below replicas for disruptions")
+
+    # Availability: require either preferred pod anti-affinity or topology spread.
+    affinity = pod_spec.get("affinity", {}) or {}
+    anti = (affinity.get("podAntiAffinity", {}) or {})
+    has_anti = any(
+        anti.get(key)
+        for key in (
+            "requiredDuringSchedulingIgnoredDuringExecution",
+            "preferredDuringSchedulingIgnoredDuringExecution",
+        )
+    )
+    spreads = pod_spec.get("topologySpreadConstraints", []) or []
+    has_spread = any(
+        isinstance(item, dict) and item.get("topologyKey") and item.get("whenUnsatisfiable")
+        for item in spreads
+    )
+    if not has_anti and not has_spread:
+        errors.append(
+            "StatefulSet must configure podAntiAffinity or topologySpreadConstraints "
+            "to spread replicas"
+        )
+
+    containers = pod_spec.get("containers", []) or []
+    if not containers:
+        errors.append("StatefulSet has no containers")
+    for container in containers:
+        name = container.get("name", "<unnamed>")
+        sc = container.get("securityContext", {}) or {}
+        if sc.get("allowPrivilegeEscalation") is not False:
+            errors.append(f"container {name}: allowPrivilegeEscalation must be false")
+        if sc.get("readOnlyRootFilesystem") is not True:
+            errors.append(f"container {name}: readOnlyRootFilesystem must be true")
+        drop = (sc.get("capabilities", {}) or {}).get("drop", [])
+        if "ALL" not in drop:
+            errors.append(f"container {name}: capabilities.drop must include ALL")
+        if not container.get("volumeMounts"):
+            errors.append(f"container {name}: expected config volume mount")
+        # Secret-like env values must come from secretKeyRef/valueFrom, not literals.
+        for env in container.get("env", []) or []:
+            env_name = str(env.get("name", ""))
+            if any(tok in env_name.upper() for tok in ("SECRET", "PASSWORD", "TOKEN")):
+                if "value" in env:
+                    errors.append(f"container {name}: env {env_name} must not be a literal value")
+        if not container.get("livenessProbe") or not container.get("readinessProbe"):
+            errors.append(f"container {name}: livenessProbe and readinessProbe are required")
+
+    configmaps = find_docs(all_docs, "ConfigMap")
+    if not configmaps:
+        errors.append("ConfigMap is missing")
+    else:
+        cm_data = configmaps[0].get("data", {}) or {}
+        for key in ("config.yaml", "config.prod.yaml"):
+            if not isinstance(cm_data.get(key), str):
+                errors.append(f"ConfigMap data.{key} must be present")
+
+    services = find_docs(all_docs, "Service")
+    if len(services) < 2:
+        errors.append("expected ClusterIP and Headless Services")
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(f"check-k8s: FAILED with {len(errors)} problem(s)", file=sys.stderr)
+        return 1
+
+    print("check-k8s: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

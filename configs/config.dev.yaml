@@ -1,0 +1,27 @@
+# 开发环境覆盖：调试日志、pprof、本地数据库、默认开启 Tracing。
+# 仅列出与 config.yaml 的差异；本地数据库结构与数据需人工执行 SQL 维护。
+log:
+  level: debug
+  format: text
+  add_source: true
+cron:
+  enabled: true
+tracing:
+  enabled: true
+  endpoint: ${TRACING_ENDPOINT:127.0.0.1:4317}
+  insecure: true
+  sample_ratio: 1.0
+server:
+  pprof: true
+# 本地开发默认关闭 auth，WebSocket 示例连接默认通过认证；生产请保持 false
+ws:
+  default_accept_auth: true
+data:
+  redis:
+    # 本地未启动 Redis 时保持关闭
+    enabled: ${REDIS_ENABLED:false}
+  database:
+    # PostgreSQL DSN 通过 DATABASE_SOURCE 环境变量注入，本地 docker compose 已提供示例
+    source: ${DATABASE_SOURCE:}
+    # 开发环境打印 SQL 便于排查问题
+    debug: true

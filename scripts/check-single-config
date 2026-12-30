@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Fail-closed sanity check for a single-file -conf config.
+
+Directory mode (-conf configs/) merges configs/config.yaml with an environment
+overlay, so missing sections inherit safe defaults. Single-file mode skips the
+base and proto zero values silently disable auth/rate_limit/idempotency/CORS.
+Use this check before deploying a standalone config file:
+
+    python3 scripts/check-single-config /path/to/prod-single.yaml
+
+It validates that critical security/runtime sections are present and that
+secrets are provided via ${KEY:default} placeholders instead of literals.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+PLACEHOLDER_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:(.*)\}$", re.DOTALL)
+REQUIRED_SECTIONS = (
+    "auth",
+    "security",
+    "rate_limit",
+    "idempotency",
+    "cron",
+    "jobs",
+    "server",
+    "data",
+)
+SECRET_KEYS = (
+    "auth.secret",
+    "auth.oauth2.client_secret",
+    "data.database.source",
+    "data.redis.password",
+    "log.remote.endpoint",
+)
+
+
+def get_path(data: dict[str, Any], dotted: str) -> Any:
+    cur: Any = data
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def resolve_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        match = PLACEHOLDER_RE.match(value.strip())
+        if match:
+            default = match.group(1).strip().lower()
+            if default in ("true", "false"):
+                return default == "true"
+        if value.strip().lower() in ("true", "false"):
+            return value.strip().lower() == "true"
+    return None
+
+
+def main(argv: list[str]) -> int:
+    allow_disabled_auth = "--allow-disabled-auth" in argv
+    paths = [arg for arg in argv[1:] if not arg.startswith("-")]
+    if len(paths) != 1:
+        print(
+            "usage: check-single-config [--allow-disabled-auth] <config.yaml>",
+            file=sys.stderr,
+        )
+        return 2
+
+    path = Path(paths[0])
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except Exception as exc:
+        print(f"check-single-config: failed to load {path}: {exc}", file=sys.stderr)
+        return 1
+
+    if not isinstance(data, dict):
+        print(f"check-single-config: {path}: top-level YAML must be a mapping", file=sys.stderr)
+        return 1
+
+    errors: list[str] = []
+    for section in REQUIRED_SECTIONS:
+        if not isinstance(data.get(section), dict):
+            errors.append(
+                f"missing top-level section {section!r}; single-file mode would "
+                f"silently use proto zero values"
+            )
+
+    auth_enabled = resolve_bool(get_path(data, "auth.enabled"))
+    if not allow_disabled_auth and auth_enabled is not True:
+        errors.append(
+            "auth.enabled must resolve to true (fail-closed); pass "
+            "--allow-disabled-auth only for intentional internal deployments"
+        )
+    if resolve_bool(get_path(data, "rate_limit.enabled")) is not True:
+        errors.append("rate_limit.enabled must resolve to true")
+    if resolve_bool(get_path(data, "idempotency.enabled")) is not True:
+        errors.append("idempotency.enabled must resolve to true")
+    if not isinstance(get_path(data, "security.cors"), dict):
+        errors.append("security.cors must be present")
+
+    for required in ("server.http.addr", "server.grpc.addr", "data.database.driver"):
+        value = get_path(data, required)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"{required} must be a non-empty string")
+
+    for key in SECRET_KEYS:
+        value = get_path(data, key)
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str) or not PLACEHOLDER_RE.match(value.strip()):
+            errors.append(
+                f"{key} must use an env placeholder like ${{KEY:default}}, "
+                f"not a literal value"
+            )
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(
+            f"check-single-config: FAILED for {path} with {len(errors)} problem(s)",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"check-single-config: OK ({path})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,316 @@
+# 共享默认配置。环境专属覆盖值放在 config.<env>.yaml 中。
+# 占位符 ${KEY:default} 依次从配置键、进程环境变量、默认值解析；
+# Protobuf Duration 统一使用秒后缀（如 0.5s、3600s），不支持 1h/500ms。
+# 敏感值禁止写入仓库，请通过环境变量或 K8s Secret 注入。
+log:
+  # 最低日志级别：debug、info、warn、error、fatal
+  level: info
+  # 输出编码：text 或 json
+  format: text
+  # 是否在日志中记录调用方文件与行号（开发环境建议开启）
+  add_source: false
+  # 是否对敏感字段值自动脱敏
+  redact: true
+  # 追加脱敏字段名（与内置 password/token/secret/authorization/cookie 等合并）
+  redact_keys:
+    - password
+    - token
+    - secret
+    - authorization
+    - cookie
+  # 低于 warn 级别日志的采样比例；<=0 或 >=1 表示不采样
+  sample_ratio: 0
+  # 慢请求告警阈值，超过后日志升级为 warn 并带 slow=true
+  slow_threshold: 0.5s
+  # 文件日志与轮转（lumberjack）；path 为空时不写文件
+  file:
+    path: ""
+    # 单个日志文件最大体积（MB）
+    max_size_mb: 100
+    # 保留的历史日志文件数量
+    max_backups: 3
+    # 历史日志保留天数
+    max_age_days: 28
+    # 是否压缩历史日志
+    compress: true
+  # HTTP 远程日志投递（JSON Lines）；默认关闭
+  remote:
+    enabled: false
+    endpoint: ${LOG_REMOTE_ENDPOINT:}
+    # 未写协议头时是否使用 http（false 使用 https）
+    insecure: true
+    timeout: 2s
+# 后台任务协程池（ants）
+pool:
+  # 最大并发 worker 数；正数为容量上限，0 使用 4*GOMAXPROCS，-1 表示不限制（不推荐生产使用）
+  size: 100
+  # 启动时预分配 worker；不限制容量（size=-1）时不能开启
+  pre_alloc: false
+  # 池满时 Submit 直接返回过载错误而不是阻塞
+  nonblocking: false
+  # 阻塞等待的最大调用方数量；0 表示不限制
+  max_blocking_tasks: 0
+# Cron 调度器
+cron:
+  # 是否注册并启动定时任务
+  enabled: true
+  # 解析 cron 表达式使用的时区
+  location: Asia/Shanghai
+# 定时任务增强：锁、超时、重试
+jobs:
+  # 执行前获取分布式锁，避免多实例重复执行
+  leader_lock_enabled: true
+  # 锁租期，应大于单次任务最长执行时间
+  lock_ttl: 55s
+  # 单次任务执行超时
+  timeout: 30s
+  # 失败重试次数（0 表示不重试）
+  max_retries: 2
+  # 重试退避基数，按尝试次数指数退避
+  retry_backoff: 0.1s
+# OpenTelemetry Tracing（OTLP gRPC）
+tracing:
+  # 是否启用 Span 导出
+  enabled: false
+  # OTLP gRPC Collector 地址（Jaeger 默认 4317）
+  endpoint: ${TRACING_ENDPOINT:127.0.0.1:4317}
+  # 是否禁用 TLS（本地 Collector 通常为 true）
+  insecure: true
+  # 采样比例 [0,1]；非正值按 1（全采样）处理
+  sample_ratio: 1.0
+# Prometheus 指标
+metrics:
+  # 是否暴露 /metrics
+  enabled: true
+  # HTTP 暴露路径
+  path: /metrics
+  # 指标名称前缀
+  namespace: kratos
+# 鉴权（JWT / Session / OAuth2）
+auth:
+  # 是否启用 Bearer Token 校验；生产环境建议开启
+  enabled: ${AUTH_ENABLED:false}
+  # JWT 签发者（iss）
+  issuer: kratos-layout
+  # JWT HMAC 密钥，必须通过 JWT_SECRET 环境变量注入
+  secret: ${JWT_SECRET:}
+  # JWT 有效期
+  ttl: 3600s
+  # 免鉴权路径/方法，支持精确匹配与 * 前缀通配
+  whitelist:
+    - /healthz
+    - /readyz
+    - /metrics
+    - /docs
+    - /swagger
+    - /openapi.yaml
+    - /debug/pprof
+    - /grpc.health.v1.Health/*
+    - /grpc.reflection.v1alpha.ServerReflection/*
+    - /grpc.reflection.v1.ServerReflection/*
+  # 是否允许进程内不透明 Session Token
+  session_enabled: true
+  # Session 有效期
+  session_ttl: 86400s
+  # OAuth2 RFC 7662 Token Introspection
+  oauth2:
+    enabled: false
+    # Introspection 端点，启用时必填
+    introspection_endpoint: ${OAUTH2_INTROSPECTION_ENDPOINT:}
+    client_id: ${OAUTH2_CLIENT_ID:}
+    client_secret: ${OAUTH2_CLIENT_SECRET:}
+    timeout: 2s
+# 安全与通用 HTTP/metadata 策略
+security:
+  cors:
+    # 是否启用 CORS 过滤器
+    enabled: true
+    # 允许的来源；留空拒绝所有跨域请求，["*"] 表示允许任意来源
+    allowed_origins:
+      - "*"
+    allowed_methods:
+      - GET
+      - POST
+      - PUT
+      - DELETE
+      - OPTIONS
+    allowed_headers:
+      - Content-Type
+      - Authorization
+      - Idempotency-Key
+      - X-Request-ID
+      - x-md-global-
+    # 是否允许跨域请求携带凭据；与 "*" 来源同时配置会在启动校验中失败
+    allow_credentials: false
+    # 预检结果缓存时长
+    max_age: 600s
+  request_id:
+    # 是否生成/透传请求 ID
+    enabled: true
+    # 请求 ID 头名称
+    header: X-Request-ID
+  metadata:
+    # 允许在服务间透传的 metadata 前缀
+    propagated_prefixes:
+      - x-md-
+    # 入站请求中需要清理的敏感头
+    strip_headers:
+      - cookie
+      - set-cookie
+  # 可信反向代理 IP 或 CIDR 列表；仅来自这些地址的 X-Forwarded-For/X-Real-IP 会被采信
+  trusted_proxies: []
+# 服务端令牌桶限流
+rate_limit:
+  enabled: true
+  # 每秒允许的请求数
+  qps: 100
+  # 突发容量
+  burst: 200
+# 幂等键保护（Idempotency-Key）
+idempotency:
+  enabled: true
+  # 为 true 时写请求缺少 Idempotency-Key 返回 400
+  required: false
+  # 幂等结果缓存时长
+  ttl: 600s
+  # 需保护的 HTTP 方法或 gRPC 操作前缀；空表示全部写请求
+  methods: []
+# 出站 HTTP/gRPC 客户端默认配置
+client:
+  # 单次出站请求超时
+  timeout: 2s
+  # 幂等请求最大重试次数
+  max_retries: 2
+  # 重试退避基数
+  retry_backoff: 0.1s
+  # 是否启用 gobreaker 熔断
+  breaker_enabled: true
+  # 连续失败达到该阈值后打开熔断器
+  breaker_threshold: 5
+  # 熔断打开后的冷却时长
+  breaker_timeout: 30s
+  # 出站请求 User-Agent
+  user_agent: kratos-layout
+# 服务发现
+registry:
+  # direct（直连）、static（静态节点）或 dns（K8s Headless Service）
+  kind: direct
+  # static 模式下的节点列表，例如 ["127.0.0.1:9000"]
+  nodes: []
+  # dns 模式下解析的服务域名
+  dns_name: ""
+  # dns 模式下的默认端口；<=0 时使用 9000
+  dns_port: 0
+  # dns 记录刷新间隔
+  refresh_interval: 30s
+# cache-aside 缓存
+cache:
+  # memory 或 redis；选择 redis 时需启用 data.redis
+  kind: memory
+  # 正常缓存 TTL
+  ttl: 300s
+  # NotFound 负缓存 TTL（防穿透）
+  negative_ttl: 30s
+# 分布式锁
+lock:
+  # memory 或 redis；选择 redis 时需启用 data.redis
+  kind: memory
+  # 默认锁租期
+  ttl: 30s
+# 消息队列
+mq:
+  # 是否启用示例内存 Broker 消费者
+  enabled: false
+  # 当前内置 memory，生产可替换为具体 Broker 适配器
+  kind: memory
+  # 每个主题的消费并发数
+  concurrency: 4
+  # 消费失败最大重试次数
+  max_retries: 3
+  # 重试退避基数
+  retry_backoff: 0.2s
+  # 超过重试次数后投递的死信主题
+  dead_letter_topic: dead-letter
+# wsx WebSocket 服务；升级路由挂载在 Kratos HTTP 上，addr 仅用于 wsx 内部生命周期监听
+ws:
+  # 是否启用 wsx WebSocket 服务
+  enabled: ${WS_ENABLED:true}
+  # Kratos HTTP 上的 WebSocket 升级路径
+  path: /ws
+  # wsx 内部生命周期监听地址（仅回环临时端口，不对外提供服务）
+  addr: 127.0.0.1:0
+  # 协议版本：auto（默认，优先 v2 兼容 v1）、v1 或 v2
+  protocol_version: auto
+  # 最大连接数；0 使用 wsx 默认值 10000
+  max_connections: 10000
+  # 单帧最大字节数；0 使用 wsx 默认值 4MB
+  max_message_size: 4194304
+  # 是否启用心跳检测
+  enable_heartbeat: true
+  # 心跳扫描间隔（毫秒）
+  heartbeat_sleep_time: 1000
+  # 已认证连接心跳超时（秒）
+  heartbeat_time_seconds: 5
+  # 读空闲超时（秒）；0 使用默认 60，-1 表示禁用
+  idle_timeout: 60
+  # 每连接发送队列长度
+  send_queue_size: 256
+  # 单次写超时（秒）
+  write_timeout_seconds: 10
+  # 未认证连接认证超时（秒）
+  auth_timeout_seconds: 10
+  # 是否允许任意 Origin；false 时仅允许同源（无 Origin 的非浏览器客户端放行）
+  allow_all_origins: false
+  # 未启用 Token 校验时是否默认接受认证；生产环境保持 false
+  default_accept_auth: false
+# HTTP 与 gRPC 服务
+server:
+  http:
+    # 监听网络与地址
+    addr: 0.0.0.0:8000
+    # HTTP 一元 RPC 超时；流式接口与 /healthz、/readyz、/metrics 等基础设施端点不受限
+    timeout: 1s
+  grpc:
+    addr: 0.0.0.0:9000
+    # gRPC 一元业务请求超时；gRPC health Check/List 跳过该超时，
+    # 使用 health.Checker 自身的 2s 探针超时，避免健康探针被业务超时截断
+    timeout: 2s
+  # 是否在 HTTP 服务暴露 /debug/pprof/
+  pprof: false
+# 数据层与存储客户端；数据库结构与数据由人工执行 SQL 维护，无自动迁移
+data:
+  # 雪花 ID 生成器
+  snowflake:
+    # 唯一 worker id（0-1023），每个实例必须不同
+    node: ${SNOWFLAKE_NODE:0}
+    # 自定义纪元毫秒时间戳；0 使用默认值
+    epoch_millis: 0
+  database:
+    # database/sql 驱动：postgres、mysql、sqlite3；默认 PostgreSQL
+    driver: postgres
+    # 驱动 DSN，通过 DATABASE_SOURCE 环境变量注入
+    # 示例：postgres://<user>:<password>@127.0.0.1:5432/test?sslmode=disable
+    source: ${DATABASE_SOURCE:}
+    # 是否打印 ent 生成的 SQL（仅开发环境）
+    debug: false
+    # 连接池最大空闲连接数
+    max_idle_conns: 10
+    # 连接池最大打开连接数
+    max_open_conns: 100
+    # 连接最大存活时间
+    conn_max_lifetime: 1800s
+    # 连接最大空闲时间
+    conn_max_idle_time: 300s
+  redis:
+    # 是否创建 Redis 客户端并加入健康探测
+    enabled: false
+    network: tcp
+    addr: ${REDIS_ADDR:127.0.0.1:6379}
+    read_timeout: 0.2s
+    write_timeout: 0.2s
+    username: ${REDIS_USERNAME:}
+    password: ${REDIS_PASSWORD:}
+    # Redis DB 编号
+    db: 0
+    # 连接池大小
+    pool_size: 10

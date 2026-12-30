@@ -1,0 +1,157 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"kratos-wsx-layout/internal/conf"
+	"kratos-wsx-layout/internal/pkg/auth"
+	ws "github.com/jiaqinglv/wsx"
+	kratosadapter "github.com/jiaqinglv/wsx/adapters/kratos"
+)
+
+// WSServer 封装 wsx Server 的生命周期与 Kratos HTTP 升级路由。
+// 对外监听、TLS 由 Kratos HTTP 承担；wsx 自身仅绑定内部回环端口用于生命周期管理。
+type WSServer struct {
+	server *ws.Server
+	path   string
+}
+
+// NewWSServer 根据配置创建 wsx Server。未启用时返回空壳对象，Start/Stop 为空操作。
+// 示例回调（认证、二进制/文本回显）仅用于演示接入，实际项目可替换为业务 handler。
+func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier) (*WSServer, error) {
+	cfg := bc.GetWs()
+	if !cfg.GetEnabled() {
+		return &WSServer{}, nil
+	}
+	path := cfg.GetPath()
+	if path == "" {
+		path = "/ws"
+	}
+	addr := cfg.GetAddr()
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	wsCfg := &ws.WSConfig{
+		Addr:                 addr,
+		ProtocolVersion:      cfg.GetProtocolVersion(),
+		MaxConnections:       int(cfg.GetMaxConnections()),
+		MaxMessageSize:       cfg.GetMaxMessageSize(),
+		EnableHeartbeat:      cfg.GetEnableHeartbeat(),
+		HeartbeatSleepTime:   int(cfg.GetHeartbeatSleepTime()),
+		HeartbeatTimeSeconds: int(cfg.GetHeartbeatTimeSeconds()),
+		IdleTimeout:          int(cfg.GetIdleTimeout()),
+		SendQueueSize:        int(cfg.GetSendQueueSize()),
+		WriteTimeoutSeconds:  int(cfg.GetWriteTimeoutSeconds()),
+		AuthTimeoutSeconds:   int(cfg.GetAuthTimeoutSeconds()),
+		AllowAllOrigins:      cfg.GetAllowAllOrigins(),
+		DefaultAcceptAuth:    cfg.GetDefaultAcceptAuth(),
+	}
+	srv, err := ws.NewServer(context.Background(), wsCfg, logger, func(s *ws.Server) {
+		s.OnAuth = newWSAuthHandler(cfg.GetDefaultAcceptAuth(), verifier)
+		s.OnBinaryMessage = echoWSBinary
+		s.OnTextMessage = echoWSText
+		s.OnClosed = func(c *ws.Client) error {
+			logger.Info("ws client closed", slog.Int64("client_id", c.ID))
+			return nil
+		}
+	}, func(_ *http.Request, c *ws.Client) error {
+		logger.Info("ws client connected", slog.Int64("client_id", c.ID))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ws: create server: %w", err)
+	}
+	return &WSServer{server: srv, path: path}, nil
+}
+
+// Enabled 报告是否启用了 wsx Server。
+func (w *WSServer) Enabled() bool {
+	return w != nil && w.server != nil
+}
+
+// Path 返回注册到 Kratos HTTP 的升级路径；未启用时返回空字符串。
+func (w *WSServer) Path() string {
+	if !w.Enabled() {
+		return ""
+	}
+	return w.path
+}
+
+// Addr 返回 wsx 内部监听地址；未启用时返回空字符串。
+func (w *WSServer) Addr() string {
+	if !w.Enabled() {
+		return ""
+	}
+	return w.server.Addr()
+}
+
+// Start 启动 wsx 生命周期；实现 Kratos transport.Server。
+func (w *WSServer) Start(ctx context.Context) error {
+	if !w.Enabled() {
+		return nil
+	}
+	return w.server.Start(ctx)
+}
+
+// Stop 停止 wsx 服务并关闭客户端连接；实现 Kratos transport.Server。
+func (w *WSServer) Stop(ctx context.Context) error {
+	if !w.Enabled() {
+		return nil
+	}
+	return w.server.Stop(ctx)
+}
+
+// register 将升级入口注册到 Kratos HTTP Server；未启用时跳过。
+func (w *WSServer) register(s kratosadapter.Registrar) {
+	if !w.Enabled() {
+		return
+	}
+	kratosadapter.RegisterPath(s, w.path, w.server)
+}
+
+// newWSAuthHandler 返回 wsx AUTH 回调：本地开发可默认放行，生产复用既有
+// auth.Verifier（JWT/Session/OAuth2）校验 AUTH 消息中的 token。
+func newWSAuthHandler(defaultAccept bool, verifier auth.Verifier) func(*ws.Client, *[]byte) error {
+	return func(c *ws.Client, authData *[]byte) error {
+		if defaultAccept {
+			c.SetAuth(true)
+			return nil
+		}
+		if authData == nil || len(*authData) == 0 {
+			return errors.New("ws: missing auth data")
+		}
+		msg, err := ws.ParseClientAuthMessage(*authData)
+		if err != nil {
+			return fmt.Errorf("ws: parse auth message: %w", err)
+		}
+		if strings.TrimSpace(msg.Token) == "" || verifier == nil {
+			return errors.New("ws: invalid token")
+		}
+		if _, err := verifier.Verify(context.Background(), msg.Token); err != nil {
+			return fmt.Errorf("ws: verify token: %w", err)
+		}
+		c.SetAuth(true)
+		return nil
+	}
+}
+
+// echoWSBinary 是示例二进制消息处理器：将 payload 以相同消息类型回显给发送者。
+func echoWSBinary(messageType uint32, c *ws.Client, message *[]byte) error {
+	if message == nil {
+		return nil
+	}
+	return c.SendData(ws.ClientMessageType(messageType), string(*message))
+}
+
+// echoWSText 是示例文本事件处理器：按原事件名回显事件数据。
+func echoWSText(c *ws.Client, eventName string, message *[]byte) error {
+	if message == nil {
+		return nil
+	}
+	return c.SendData(ws.SYS_MESSAGE, ws.EventMessage{EventName: eventName, Data: *message})
+}

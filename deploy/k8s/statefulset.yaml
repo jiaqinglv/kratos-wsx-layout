@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kratos-layout
+spec:
+  # 每个 Pod 需要稳定的序号（0、1、...）作为唯一 Snowflake node id，
+  # 因此使用 StatefulSet 而不是 Deployment。
+  serviceName: kratos-layout-headless
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: kratos-layout
+  template:
+    metadata:
+      labels:
+        app: kratos-layout
+    spec:
+      # 应用不访问 Kubernetes API，避免自动挂载 ServiceAccount token。
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      # 尽量将副本分散到不同节点；使用 preferred/ScheduleAnyway 以保证单节点
+      # 集群或资源不足时仍可调度（不阻塞 StatefulSet 启动）。
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: kratos-layout
+                topologyKey: kubernetes.io/hostname
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: kratos-layout
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: server
+          image: kratos-layout:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: grpc
+              containerPort: 9000
+          env:
+            - name: APP_ENV
+              value: prod
+            - name: DATABASE_SOURCE
+              valueFrom:
+                secretKeyRef:
+                  name: kratos-layout-secrets
+                  key: database-source
+            - name: REDIS_ADDR
+              value: redis:6379
+            - name: REDIS_ENABLED
+              value: "true"
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: kratos-layout-secrets
+                  key: jwt-secret
+            # 集群内 Jaeger OTLP gRPC 明文端口；configmap 对应 insecure: true，
+            # 与外部生产配置 configs/config.prod.yaml 默认的 insecure: false（TLS）不同。
+            - name: TRACING_ENDPOINT
+              value: jaeger-collector:4317
+            # StatefulSet 控制面为 Pod 写入 apps.kubernetes.io/pod-index 标签
+            # （值为 "0"、"1"、...），每个 ordinal 唯一。最多支持 1024 个副本。
+            - name: SNOWFLAKE_NODE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+          volumeMounts:
+            - name: config
+              mountPath: /data/conf
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            # /readyz 依赖探针最长等待 health.Checker 默认 2s 超时，
+            # 高于 K8s 默认 1s timeoutSeconds，避免探针被提前截断判为失败
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: kratos-layout-config

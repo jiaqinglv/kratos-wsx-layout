@@ -1,0 +1,20 @@
+{
+  "TODO_NOT_FOUND": "Todo not found",
+  "TODO_INVALID_ARGUMENT": "Invalid todo request",
+  "TODO_INTERNAL_ERROR": "Todo storage operation failed",
+  "TODO_CONFLICT": "Todo conflict",
+  "TODO_UNAVAILABLE": "Todo storage temporarily unavailable",
+  "INTERNAL_ERROR": "Internal server error",
+  "VALIDATOR": "Request validation failed",
+  "NOT_FOUND": "Resource not found",
+  "METHOD_NOT_ALLOWED": "Method not allowed",
+  "BAD_REQUEST": "Bad request",
+  "UNAUTHORIZED": "Authentication required",
+  "FORBIDDEN": "Permission denied",
+  "CONFLICT": "Resource conflict",
+  "TOO_MANY_REQUESTS": "Too many requests",
+  "SERVICE_UNAVAILABLE": "Service temporarily unavailable",
+  "GATEWAY_TIMEOUT": "Gateway timeout",
+  "AUTH_VERIFIER_UNAVAILABLE": "Authentication service temporarily unavailable",
+  "SHUTTING_DOWN": "Server is shutting down"
+}

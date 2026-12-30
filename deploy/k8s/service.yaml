@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kratos-layout
+spec:
+  selector:
+    app: kratos-layout
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: grpc
+      port: 9000
+      targetPort: grpc
+---
+# StatefulSet 要求的稳定网络标识（Headless Service）；
+# 业务流量仍通过上面的 kratos-layout ClusterIP Service 负载均衡。
+apiVersion: v1
+kind: Service
+metadata:
+  name: kratos-layout-headless
+spec:
+  clusterIP: None
+  selector:
+    app: kratos-layout
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+    - name: grpc
+      port: 9000
+      targetPort: grpc

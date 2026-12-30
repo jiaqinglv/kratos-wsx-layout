@@ -1,0 +1,442 @@
+syntax = "proto3";
+package kratos.api;
+
+option go_package = "kratos-wsx-layout/internal/conf;conf";
+
+import "google/protobuf/duration.proto";
+
+message Bootstrap {
+  // HTTP/gRPC 服务监听与 pprof 设置。
+  Server server = 1;
+  // 存储客户端、Redis 与雪花 ID 设置。
+  Data data = 2;
+  // 日志级别、脱敏、轮转与远程投递。
+  Log log = 3;
+  // 后台任务协程池。
+  Pool pool = 4;
+  // Cron 调度器开关与时区。
+  Cron cron = 5;
+  // OpenTelemetry Tracing。
+  Tracing tracing = 6;
+  // Prometheus 指标。
+  Metrics metrics = 7;
+  // 鉴权与 Token 校验。
+  Auth auth = 8;
+  // CORS、Request-ID 与 metadata 策略。
+  Security security = 9;
+  // 服务端令牌桶限流。
+  RateLimit rate_limit = 10;
+  // Idempotency-Key 幂等保护。
+  Idempotency idempotency = 11;
+  // 出站 HTTP/gRPC 客户端默认设置。
+  Client client = 12;
+  // 服务发现配置。
+  Registry registry = 13;
+  // 缓存后端与 TTL。
+  Cache cache = 14;
+  // 分布式锁后端与租期。
+  Lock lock = 15;
+  // 消息队列消费者配置。
+  MQ mq = 16;
+  // 定时任务增强配置。
+  Jobs jobs = 17;
+  // S3 对象存储配置；当前模板仅保留配置定义，尚未装配到服务。
+  S3 s3 = 18;
+  // wsx WebSocket 服务配置。
+  WS ws = 19;
+}
+
+// WS 配置基于 wsx 的 WebSocket 服务；对外监听与升级路由由 Kratos HTTP 承担，
+// addr 仅用于 wsx 内部生命周期监听。
+message WS {
+  // 是否启用 wsx WebSocket 服务。
+  bool enabled = 1;
+  // Kratos HTTP 上的 WebSocket 升级路径，默认 /ws。
+  string path = 2;
+  // wsx 内部生命周期监听地址，默认 127.0.0.1:0（不对外暴露）。
+  string addr = 3;
+  // 协议版本：auto（默认）、v1 或 v2。
+  string protocol_version = 4;
+  // 最大连接数；0 使用 wsx 默认值 10000。
+  int32 max_connections = 5;
+  // 单帧最大字节数；0 使用 wsx 默认值 4MB。
+  int64 max_message_size = 6;
+  // 是否启用心跳检测。
+  bool enable_heartbeat = 7;
+  // 心跳扫描间隔（毫秒）；0 使用默认值 1000。
+  int32 heartbeat_sleep_time = 8;
+  // 已认证连接心跳超时（秒）；0 使用默认值 5。
+  int32 heartbeat_time_seconds = 9;
+  // 读空闲超时（秒）；0 使用默认 60，-1 表示禁用。
+  int32 idle_timeout = 10;
+  // 每连接发送队列长度；0 使用默认值 256。
+  int32 send_queue_size = 11;
+  // 单次写超时（秒）；0 使用默认值 10。
+  int32 write_timeout_seconds = 12;
+  // 未认证连接认证超时（秒）；0 使用默认值 10。
+  int32 auth_timeout_seconds = 13;
+  // 是否允许任意 Origin；false 时仅允许同源（无 Origin 的非浏览器客户端放行）。
+  bool allow_all_origins = 14;
+  // 未启用 Token 校验时是否默认接受认证；仅建议本地开发使用。
+  bool default_accept_auth = 15;
+}
+
+message Log {
+  // 最低日志级别：debug、info、warn 或 error。
+  string level = 1;
+  // 输出编码：text 或 json。
+  string format = 2;
+  // 在每条日志中包含调用方文件和行号。
+  bool add_source = 3;
+  // 使用默认敏感键规则对日志字段进行脱敏。
+  bool redact = 4;
+  // 额外需要脱敏的字段名。
+  repeated string redact_keys = 5;
+  // 采样比例 [0, 1]，<= 0 或 >= 1 表示不采样。
+  double sample_ratio = 6;
+  // 慢请求阈值，超过该耗时的请求日志升级为 warn。
+  google.protobuf.Duration slow_threshold = 7;
+  // 文件输出与轮转选项。path 为空时只写 Writer。
+  FileLog file = 8;
+  // 远程投递选项，通过 HTTP POST JSON Lines 投递日志。
+  RemoteLog remote = 9;
+
+  message FileLog {
+    // 日志文件路径；为空时禁用文件输出。
+    string path = 1;
+    // 单个文件最大体积（MB）。
+    int32 max_size_mb = 2;
+    // 保留的历史文件数量。
+    int32 max_backups = 3;
+    // 历史文件保留天数。
+    int32 max_age_days = 4;
+    // 是否压缩历史文件。
+    bool compress = 5;
+  }
+
+  message RemoteLog {
+    // 是否启用远程投递。
+    bool enabled = 1;
+    // HTTP 投递地址；未包含协议时按 insecure 决定 http/https。
+    string endpoint = 2;
+    // 未显式指定协议时是否使用 http。
+    bool insecure = 3;
+    // 附加请求头。
+    map<string, string> headers = 4;
+    // 单次投递超时。
+    google.protobuf.Duration timeout = 5;
+  }
+}
+
+message Pool {
+  // 最大并发 worker 数：正数为上限，0 使用 4*GOMAXPROCS，-1 表示不限制。
+  int32 size = 1;
+  // 是否启动时预分配 worker。
+  bool pre_alloc = 2;
+  // 池满时立即返回过载错误而不是阻塞。
+  bool nonblocking = 3;
+  // 阻塞等待的最大调用方数量，0 不限制。
+  int32 max_blocking_tasks = 4;
+}
+
+message Cron {
+  // 为 true 时注册并启动定时任务。
+  bool enabled = 1;
+  // 计算 cron 表达式使用的时区。留空使用进程本地时区。
+  string location = 2;
+}
+
+message Jobs {
+  // 执行前获取分布式锁，避免多实例重复执行。
+  bool leader_lock_enabled = 1;
+  // 分布式锁租期。
+  google.protobuf.Duration lock_ttl = 2;
+  // 单次执行超时。
+  google.protobuf.Duration timeout = 3;
+  // 失败重试次数。
+  int32 max_retries = 4;
+  // 重试退避间隔。
+  google.protobuf.Duration retry_backoff = 5;
+}
+
+message Tracing {
+  // 为 true 时向 OTLP 端点导出 Span。
+  bool enabled = 1;
+  // OTLP gRPC Collector 地址。Jaeger 在 4317 端口接收 OTLP。
+  string endpoint = 2;
+  // 禁用 TLS。本地 Collector 通常不启用 TLS。
+  bool insecure = 3;
+  // (0, 1] 区间的链路采样比例。非正值表示全部采样。
+  double sample_ratio = 4;
+}
+
+message Metrics {
+  // 为 true 时暴露 Prometheus 指标。
+  bool enabled = 1;
+  // HTTP 暴露路径，默认 /metrics。
+  string path = 2;
+  // 指标名称前缀。
+  string namespace = 3;
+}
+
+message Auth {
+  // 为 true 时校验请求中的 Bearer Token。
+  bool enabled = 1;
+  // JWT 签发者。
+  string issuer = 2;
+  // JWT HMAC 密钥。使用环境变量占位符，禁止提交真实密钥。
+  string secret = 3;
+  // JWT 有效期。
+  google.protobuf.Duration ttl = 4;
+  // 免鉴权路径，支持精确匹配和 `*` 前缀通配。
+  repeated string whitelist = 5;
+  // 启用不透明 Session Token。
+  bool session_enabled = 6;
+  // Session 有效期。
+  google.protobuf.Duration session_ttl = 7;
+  // OAuth2 Token Introspection 配置。
+  OAuth2 oauth2 = 8;
+
+  message OAuth2 {
+    // 是否启用 OAuth2 Introspection 校验。
+    bool enabled = 1;
+    // RFC 7662 Token Introspection 端点。
+    string introspection_endpoint = 2;
+    // Introspection Basic Auth 客户端 ID。
+    string client_id = 3;
+    // Introspection Basic Auth 客户端密钥。
+    string client_secret = 4;
+    // Introspection 请求超时。
+    google.protobuf.Duration timeout = 5;
+  }
+}
+
+message Security {
+  // CORS 策略。
+  Cors cors = 1;
+  // Request-ID 策略。
+  RequestId request_id = 2;
+  // metadata 透传与清理策略。
+  MetadataPolicy metadata = 3;
+  // 可信反向代理 IP 或 CIDR 列表；仅来自这些地址的
+  // X-Forwarded-For / X-Real-IP 会被采信。
+  repeated string trusted_proxies = 4;
+
+  message Cors {
+    // 是否启用 CORS。
+    bool enabled = 1;
+    // 允许的来源列表，支持 "*"。
+    repeated string allowed_origins = 2;
+    // 允许的 HTTP 方法。
+    repeated string allowed_methods = 3;
+    // 允许的请求头。
+    repeated string allowed_headers = 4;
+    // 是否允许携带凭据。
+    bool allow_credentials = 5;
+    // 预检结果缓存时长。
+    google.protobuf.Duration max_age = 6;
+  }
+
+  message RequestId {
+    // 是否启用 Request-ID。
+    bool enabled = 1;
+    // Request-ID 头名称。
+    string header = 2;
+  }
+
+  message MetadataPolicy {
+    // 允许在服务间透传的 metadata 前缀。
+    repeated string propagated_prefixes = 1;
+    // 需要从入站请求中清理的敏感 header。
+    repeated string strip_headers = 2;
+  }
+}
+
+message RateLimit {
+  // 是否启用限流。
+  bool enabled = 1;
+  // 每秒允许的请求数。
+  double qps = 2;
+  // 突发容量。
+  int32 burst = 3;
+}
+
+message Idempotency {
+  // 是否启用幂等中间件。
+  bool enabled = 1;
+  // 为 true 时，写请求缺少 Idempotency-Key 将被拒绝。
+  bool required = 2;
+  // 幂等结果缓存时长。
+  google.protobuf.Duration ttl = 3;
+  // 需要幂等保护的 HTTP 方法与 gRPC 操作前缀；空表示全部写请求。
+  repeated string methods = 4;
+}
+
+message Client {
+  // 出站请求超时。
+  google.protobuf.Duration timeout = 1;
+  // 幂等请求最大重试次数。
+  int32 max_retries = 2;
+  // 重试退避基数。
+  google.protobuf.Duration retry_backoff = 3;
+  // 是否启用熔断。
+  bool breaker_enabled = 4;
+  // 熔断器连续失败阈值。
+  int32 breaker_threshold = 5;
+  // 熔断打开后的冷却时长。
+  google.protobuf.Duration breaker_timeout = 6;
+  // 出站请求 User-Agent。
+  string user_agent = 7;
+}
+
+message Registry {
+  // direct、static 或 dns。
+  string kind = 1;
+  // static 模式下的节点列表，例如 127.0.0.1:9000。
+  repeated string nodes = 2;
+  // dns 模式下解析的服务地址。
+  string dns_name = 3;
+  // dns 模式下的默认端口，<=0 使用 9000。
+  int32 dns_port = 4;
+  // dns 刷新间隔。
+  google.protobuf.Duration refresh_interval = 5;
+}
+
+message Cache {
+  // memory 或 redis。
+  string kind = 1;
+  // 正常缓存 TTL。
+  google.protobuf.Duration ttl = 2;
+  // NotFound 负缓存 TTL。
+  google.protobuf.Duration negative_ttl = 3;
+}
+
+message Lock {
+  // memory 或 redis。
+  string kind = 1;
+  // 默认锁租期。
+  google.protobuf.Duration ttl = 2;
+}
+
+message MQ {
+  // 是否启用消息队列消费者。
+  bool enabled = 1;
+  // memory 为内置内存实现，生产可替换为具体 broker 适配器。
+  string kind = 2;
+  // 每个主题的消费并发数。
+  int32 concurrency = 3;
+  // 消费失败最大重试次数。
+  int32 max_retries = 4;
+  // 重试退避基数。
+  google.protobuf.Duration retry_backoff = 5;
+  // 死信主题名称。
+  string dead_letter_topic = 6;
+}
+
+message Server {
+  message HTTP {
+    // 监听网络，默认 tcp。
+    string network = 1;
+    // 监听地址，例如 0.0.0.0:8000。
+    string addr = 2;
+    // HTTP 请求超时。
+    google.protobuf.Duration timeout = 3;
+  }
+  message GRPC {
+    // 监听网络，默认 tcp。
+    string network = 1;
+    // 监听地址，例如 0.0.0.0:9000。
+    string addr = 2;
+    // gRPC 请求超时。
+    google.protobuf.Duration timeout = 3;
+  }
+  // HTTP 服务配置。
+  HTTP http = 1;
+  // gRPC 服务配置。
+  GRPC grpc = 2;
+  // 为 true 时在 HTTP 服务上暴露 /debug/pprof/。
+  bool pprof = 3;
+}
+
+message S3 {
+  // 是否启用 S3 对象存储配置；当前模板尚未装配到服务，默认关闭。
+  // 启用时会校验 endpoint、bucket 与凭据配置。
+  bool enabled = 1;
+  // S3 服务地址，例如 s3.amazonaws.com:443 或 http://127.0.0.1:9000。
+  string endpoint = 2;
+  // 存储桶所在地域，例如 us-east-1；为空时由客户端推断。
+  string region = 3;
+  // 存储桶名称。
+  string bucket = 4;
+  // 静态访问凭证 Access Key；禁止提交真实凭据，使用环境变量占位符。
+  string access_key = 5;
+  // 静态访问凭证 Secret Key；禁止提交真实凭据，使用环境变量占位符。
+  string secret_key = 6;
+  // 临时凭证会话令牌。
+  string session_token = 7;
+  // 为 true 时使用 HTTPS。
+  bool secure = 8;
+  // 为 true 时强制使用 path-style 访问（MinIO/COS 等常用）。
+  bool path_style = 9;
+  // 分片上传大小（字节）；0 使用 SDK 默认值，不得为负。
+  int64 part_size = 10;
+  // 分片上传并发数；0 使用 SDK 默认值，不得为负。
+  int32 concurrency = 11;
+  // 请求最大重试次数；0 使用 SDK 默认值，不得为负。
+  int32 max_retries = 12;
+}
+
+message Data {
+  message Database {
+    // 注册到 database/sql 的驱动名称，例如 "postgres"、"mysql" 或 "sqlite3"。
+    string driver = 1;
+    // 驱动专用的 DSN。不要将凭据提交到版本控制。
+    string source = 2;
+    // 记录每条生成的 SQL 语句，仅用于开发环境。
+    bool debug = 3;
+    // 4 已保留：数据库结构与数据变更由人工执行 SQL 维护，
+    // 模板不提供 migrations 或自动建表。
+    reserved 4;
+    reserved "auto_migrate";
+    // 连接池最大空闲连接数，0 使用驱动默认值。
+    int32 max_idle_conns = 5;
+    // 连接池最大打开连接数，0 使用驱动默认值。
+    int32 max_open_conns = 6;
+    // 连接最大存活时间。
+    google.protobuf.Duration conn_max_lifetime = 7;
+    // 连接最大空闲时间。
+    google.protobuf.Duration conn_max_idle_time = 8;
+  }
+  message Redis {
+    // 是否启用 Redis 客户端与健康探测。
+    bool enabled = 1;
+    // 连接网络，默认 tcp。
+    string network = 2;
+    // Redis 地址，例如 127.0.0.1:6379。
+    string addr = 3;
+    // 读超时。
+    google.protobuf.Duration read_timeout = 4;
+    // 写超时。
+    google.protobuf.Duration write_timeout = 5;
+    // ACL 用户名。
+    string username = 6;
+    // 密码，禁止提交真实凭据。
+    string password = 7;
+    // 使用的 DB 编号。
+    int32 db = 8;
+    // 连接池大小。
+    int32 pool_size = 9;
+  }
+  message Snowflake {
+    // [0, 1023] 范围内的唯一 worker id，每个实例必须使用不同值。
+    int64 node = 1;
+    // 自 Unix 纪元起算的自定义纪元毫秒时间戳，0 使用默认值。
+    int64 epoch_millis = 2;
+  }
+  // 关系型数据库连接池配置。
+  Database database = 1;
+  // Redis 连接配置。
+  Redis redis = 2;
+  // 雪花 ID 生成器配置。
+  Snowflake snowflake = 3;
+}
