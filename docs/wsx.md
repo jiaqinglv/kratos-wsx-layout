@@ -11,10 +11,10 @@ wsx 自身的 `RequireTLS`/代理解析等设置也未接入本模板配置。ws
 - `go.mod` 中固定为：
 
 ```text
-github.com/jiaqinglv/wsx v0.0.0-20261229161953-9f0767d625a8
+github.com/jiaqinglv/wsx v0.0.0-20261230122212-f097286e69e1
 ```
 
-- 该伪版本对应 wsx `v2.2.0` 的提交。wsx 模块路径尚未带 `/v2` 后缀，Go 模块
+- 该伪版本对应 wsx `v2.2.1` 的提交（`f097286`）。wsx 模块路径尚未带 `/v2` 后缀，Go 模块
   校验不接受直接引用 v2 tag，因此模板以伪版本锁定；wsx 发布符合 Go 模块语义的
   正式版本后，可替换为正式版本号并执行 `go mod tidy`。
 - 接入使用 wsx 的可选适配包 `github.com/jiaqinglv/wsx/adapters/kratos`；根包保持

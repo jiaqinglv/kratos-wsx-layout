@@ -408,7 +408,7 @@ go run ./example/echo-client -url ws://127.0.0.1:8000/ws -token demo-token
 
 模板通过 `github.com/jiaqinglv/wsx` 提供 WebSocket 服务能力：
 
-- 依赖在 `go.mod` 中以伪版本固定到 wsx v2.2.0 对应提交（wsx 模块路径未带
+- 依赖在 `go.mod` 中以伪版本固定到 wsx v2.2.1 对应提交（wsx 模块路径未带
   `/v2`，Go 模块校验不接受直接引用 v2 tag；wsx 发布合规版本后可改为正式版本）。
 - `internal/server/ws.go` 将 `ws.Server` 适配为 Kratos `transport.Server`，并通过
   `wsx/adapters/kratos` 经 `srv.Handle` 将升级入口注册到 Kratos HTTP 的 `ws.path`
