@@ -5,4 +5,4 @@ import (
 )
 
 // ProviderSet 是 server 层的依赖提供者集合。
-var ProviderSet = wire.NewSet(NewGRPCServerWithStore, NewHTTPServerWithStore, NewWSServer)
+var ProviderSet = wire.NewSet(NewGRPCServerWithStore, NewHTTPServerWithStore, NewWSServerWithStore)

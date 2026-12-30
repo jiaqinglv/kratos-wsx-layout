@@ -2,16 +2,23 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	kerrors "github.com/go-kratos/kratos/v3/errors"
 	ws "github.com/jiaqinglv/wsx"
 	kratosadapter "github.com/jiaqinglv/wsx/adapters/kratos"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	v1 "kratos-wsx-layout/api/todo/v1"
 	"kratos-wsx-layout/internal/conf"
 	"kratos-wsx-layout/internal/pkg/auth"
+	"kratos-wsx-layout/internal/service"
 )
 
 // WSServer 封装 wsx Server 的生命周期与 Kratos HTTP 升级路由。
@@ -23,8 +30,17 @@ type WSServer struct {
 }
 
 // NewWSServer 根据配置创建 wsx Server。未启用时返回空壳对象，Start/Stop 为空操作。
-// 示例回调（认证、二进制/文本回显）仅用于演示接入，实际项目可替换为业务 handler。
+// 未注入 Todo 服务时二进制消息使用示例回显回调。
 func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier) (*WSServer, error) {
+	return newWSServer(bc, logger, verifier, nil)
+}
+
+// NewWSServerWithStore 创建 wsx Server，并在 registerWsBiary 中注册 Todo 二进制消息。
+func NewWSServerWithStore(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService) (*WSServer, error) {
+	return newWSServer(bc, logger, verifier, todo)
+}
+
+func newWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService) (*WSServer, error) {
 	cfg := bc.GetWs()
 	if !cfg.GetEnabled() {
 		return &WSServer{}, nil
@@ -59,7 +75,7 @@ func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 	}
 	srv, err := ws.NewServer(context.Background(), wsCfg, logger, func(s *ws.Server) {
 		s.OnAuth = newWSAuthHandler(defaultAccept, verifier)
-		s.OnBinaryMessage = echoWSBinary
+		s.OnBinaryMessage = registerWsBiary(todo, cfg.GetProtocolVersion())
 		s.OnTextMessage = echoWSText
 		s.OnClosed = func(c *ws.Client) error {
 			logger.Info("ws client closed", slog.Int64("client_id", c.ID))
@@ -164,4 +180,81 @@ func echoWSText(c *ws.Client, eventName string, message *[]byte) error {
 		return nil
 	}
 	return c.SendData(ws.SYS_MESSAGE, ws.EventMessage{EventName: eventName, Data: *message})
+}
+
+// wsBinaryRegistrar 实现 api 层 TodoServiceWsRegistrar，保存按消息头注册的处理函数。
+type wsBinaryRegistrar struct {
+	handlers map[uint32]v1.WsBinaryHandler
+}
+
+func (r *wsBinaryRegistrar) RegisterWsBinary(messageType uint32, handler v1.WsBinaryHandler) {
+	if r.handlers == nil {
+		r.handlers = make(map[uint32]v1.WsBinaryHandler)
+	}
+	r.handlers[messageType] = handler
+}
+
+// registerWsBiary 通过 api.RegisterTodoServiceWsServer 自动注册 TodoService 的
+// 全部 WebSocket 二进制方法；未注入服务或未注册的消息头保留示例回显。
+func registerWsBiary(todo *service.TodoService, protocolVersion string) func(uint32, *ws.Client, *[]byte) error {
+	if todo == nil {
+		return echoWSBinary
+	}
+	registrar := &wsBinaryRegistrar{}
+	v1.RegisterTodoServiceWsServer(registrar, todo)
+	return func(messageType uint32, c *ws.Client, message *[]byte) error {
+		if message == nil {
+			return nil
+		}
+		handler, ok := registrar.handlers[messageType]
+		if !ok {
+			return echoWSBinary(messageType, c, message)
+		}
+		replies, err := handler(context.Background(), *message)
+		if err != nil {
+			return sendWSBinaryError(c, err)
+		}
+		for _, reply := range replies {
+			if err := sendWSBinaryReply(c, messageType, reply, protocolVersion); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func sendWSBinaryReply(c *ws.Client, messageType uint32, reply v1.WsBinaryReply, protocolVersion string) error {
+	if !reply.Binary {
+		payload, err := protojson.Marshal(reply.Message)
+		if err != nil {
+			return err
+		}
+		return c.SendData(ws.ClientMessageType(messageType), json.RawMessage(payload))
+	}
+	payload, err := proto.Marshal(reply.Message)
+	if err != nil {
+		return err
+	}
+	frame := encodeWSBinaryFrame(protocolVersion, messageType, payload)
+	return c.SendBytes(&frame)
+}
+
+func encodeWSBinaryFrame(protocolVersion string, messageType uint32, payload []byte) []byte {
+	if protocolVersion == "v1" {
+		frame := make([]byte, 4+len(payload))
+		binary.BigEndian.PutUint32(frame[:4], messageType)
+		copy(frame[4:], payload)
+		return frame
+	}
+	frame := make([]byte, 8+len(payload))
+	frame[0], frame[1], frame[2], frame[3] = 0x57, 0x53, 2, 0
+	binary.BigEndian.PutUint32(frame[4:8], messageType)
+	copy(frame[8:], payload)
+	return frame
+}
+
+func sendWSBinaryError(c *ws.Client, err error) error {
+	se := kerrors.FromError(err)
+	payload, _ := json.Marshal(map[string]any{"code": se.Code, "reason": se.Reason, "message": se.Message})
+	return c.SendData(ws.SYS_MESSAGE, ws.EventMessage{EventName: "todo.error", Data: payload})
 }
