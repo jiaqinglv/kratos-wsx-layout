@@ -18,6 +18,7 @@ API、Wire 依赖注入、OpenAPI 生成，以及一个小型 CRUD 示例。
   启动校验、中间件顺序、运行时端点与部署约定。
 - [wsx WebSocket 集成](docs/wsx.md)：依赖与版本说明、架构与停机、全部 `ws`
   配置、AUTH 认证流程、示例回调、测试、可运行示例与常见问题。
+- [WebSocket API 方案](docs/ws-api.md)：类 HTTP/gRPC 的 API 契约、自动注册、客户端调用与分层说明。
 - [wsx 回显示例](example/README.md)：无需数据库的 `echo-server`/`echo-client` 运行说明与预期输出。
 - [数据层 ORM 选型](docs/database-orm.md)：Ent/GORM/XORM 的维护性、性能与迁移边界。
 - [项目设计审查报告](docs/design-review.md)：架构、传输/API、数据、安全、可靠性、
