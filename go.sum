@@ -155,6 +155,8 @@ github.com/jiaqinglv/wsx v0.0.0-20261229161953-9f0767d625a8 h1:PO7QErTUav4lSNTJd
 github.com/jiaqinglv/wsx v0.0.0-20261229161953-9f0767d625a8/go.mod h1:LWSrLf+Tn5hNR5K5IMCmdP7oPZQ5h1nqAtHefdXMBIw=
 github.com/jiaqinglv/wsx v0.0.0-20261230120438-4d2b372d1883 h1:WvYxVUawF4BAZfwbrXNgNrfS+eqwoHyC9xKopNlZclE=
 github.com/jiaqinglv/wsx v0.0.0-20261230120438-4d2b372d1883/go.mod h1:LWSrLf+Tn5hNR5K5IMCmdP7oPZQ5h1nqAtHefdXMBIw=
+github.com/jiaqinglv/wsx v0.0.0-20261230122212-f097286e69e1 h1:rDG+jp9H35FJII5aDo4hVWD7XszSLRGwGg8/zTNkWpg=
+github.com/jiaqinglv/wsx v0.0.0-20261230122212-f097286e69e1/go.mod h1:LWSrLf+Tn5hNR5K5IMCmdP7oPZQ5h1nqAtHefdXMBIw=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/juju/gnuflag v0.0.0-20171113085948-2ce1bb71843d/go.mod h1:2PavIy+JPciBPrBUjwbNvtwB6RQlve+hkpll6QSNmOE=

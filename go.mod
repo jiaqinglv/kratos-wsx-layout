@@ -16,7 +16,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/google/wire v0.6.0
 	github.com/influxdata/influxdb-client-go/v2 v2.14.0
-	github.com/jiaqinglv/wsx v0.0.0-20261230120438-4d2b372d1883
+	github.com/jiaqinglv/wsx v0.0.0-20261230122212-f097286e69e1
 	github.com/lib/pq v1.12.3
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/panjf2000/ants/v2 v2.11.2
