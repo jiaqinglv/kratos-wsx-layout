@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"kratos-wsx-layout/internal/pkg/lock"
 	robfigcron "github.com/robfig/cron/v3"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -16,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"kratos-wsx-layout/internal/pkg/lock"
 )
 
 // JobFunc 是定时任务执行的函数。
@@ -69,6 +69,7 @@ type lifecycle struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	active      bool
+	started     bool
 	stopCh      chan struct{}
 	closeStop   sync.Once
 	stopOnce    sync.Once
@@ -426,19 +427,32 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	life := s.life
-	first := !life.active
-	if first {
+	first := false
+	if !life.active {
+		// Stop 可能在 Start 协程真正执行前被调用：此时初始生命周期已被标记停止，
+		// 直接返回避免 Start 在 Stop 之后创建新生命周期并永久阻塞。
+		if !life.started {
+			select {
+			case <-life.stopCh:
+				s.mu.Unlock()
+				return nil
+			default:
+			}
+		}
 		life = newLifecycle(ctx)
 		life.active = true
+		life.started = true
 		s.ctx = life.ctx
 		s.life = life
+		first = true
 	}
-	s.mu.Unlock()
-	defer life.cancel()
 	if first {
+		// 与 Stop 的读锁/停止动作互斥，避免 cron.Stop 与 cron.Start 交错。
 		s.cron.Start()
 		s.logger.Info("cron scheduler started", slog.Int("entries", len(s.cron.Entries())))
 	}
+	s.mu.Unlock()
+	defer life.cancel()
 	select {
 	case <-ctx.Done():
 		s.stopCronFor(life)
@@ -459,11 +473,11 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.mu.RLock()
+	s.mu.Lock()
 	life := s.life
-	s.mu.RUnlock()
-	stopCtx := s.stopCronFor(life)
 	life.signalStop()
+	s.mu.Unlock()
+	stopCtx := s.stopCronFor(life)
 	for {
 		if err := ctx.Err(); err != nil {
 			s.markStopped(life)
