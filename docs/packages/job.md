@@ -17,7 +17,8 @@
 
 - 本包不提供任务持久化、执行记录存储或跨进程队列；定时表达式与任务函数都在
   进程内注册。
-- `todo.go` 的 `RegisterTodoJobs` 是示例业务任务注册，不是调度器内核。
+- 本包只提供通用调度器；Todo 示例任务注册位于 `cmd/kratos-wsx-layout/jobs.go`，
+  不进入 `internal/job`。
 - 分布式锁由 `internal/pkg/lock` 提供；调度器只负责在每次尝试执行时调用
   `lock.WithLock`。
 
@@ -59,7 +60,7 @@
 - `jobs.leader_lock_enabled` 为真时注入 `lock.Locker`（内存或 Redis，由
   `lock.kind` 选择）
 - `cron.location` 非空时 `time.LoadLocation` 后设置 `Location`
-- `cron.enabled` 为真时调用 `RegisterTodoJobs`，否则不注册任何任务
+- `cron.enabled` 为真时由组合根调用 `registerTodoJobs`，否则不注册任何任务
 - `TracerProvider` / `MeterProvider` 来自应用 Telemetry
 
 默认示例配置：`cron.enabled: true`、`cron.location: Asia/Shanghai`、
@@ -268,14 +269,14 @@
   中不会继续走到 success/error 指标收尾；但 `defer` 仍会释放本地互斥、
   `WithLock` 释放锁、Span 结束。
 
-## 示例：`RegisterTodoJobs`
+## 示例：Todo 快照任务（cmd 组合根）
 
-`internal/job/todo.go` 中：
+`cmd/kratos-wsx-layout/jobs.go` 中：
 
 ```go
 const todoSnapshotSpec = "* * * * *"
 
-func RegisterTodoJobs(s *Scheduler, uc *biz.TodoUsecase, p *pool.Pool, logger *slog.Logger) error {
+func registerTodoJobs(s *job.Scheduler, uc *biz.TodoUsecase, p *pool.Pool, logger *slog.Logger) error {
     return s.AddJob("todo-snapshot", todoSnapshotSpec, func(ctx context.Context) error {
         // 通过有界线程池阻塞执行，任务错误会返回给调度器用于重试与指标。
         return p.Run(ctx, func(ctx context.Context) error {
@@ -302,7 +303,7 @@ func RegisterTodoJobs(s *Scheduler, uc *biz.TodoUsecase, p *pool.Pool, logger *s
 - 该函数只注册不启动；`cmd/kratos-wsx-layout/providers.go` 仅在 `cron.enabled=true` 时
   调用，并由 Wire 清理 `pool` 的 `ReleaseTimeout(5s)` 与 Kratos 应用管理
   `Scheduler` 的 `Start`/`Stop`。
-- `RegisterTodoJobs` 只做注册，不校验 `p` / `uc` / `logger` 是否为 `nil`，调用方
+- `registerTodoJobs` 只做注册，不校验 `p` / `uc` / `logger` 是否为 `nil`，调用方
   需保证注入完整。
 
 ## 限制与注意事项

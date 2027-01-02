@@ -47,8 +47,8 @@ docs/                     包 API、配置、ORM 选型与设计文档。
 scripts/                  check-configmap、check-k8s、check-single-config。
 test/integration/         带构建标签的 HTTP/gRPC 与 testcontainers 测试。
 internal/conf/            配置 Proto、启动校验；由 `make config` 生成。
-internal/server/          HTTP/gRPC 服务装配、wsx WebSocket 适配（ws.go）、内嵌 OpenAPI 与文档路由。
-internal/service/         传输层适配器；每个资源一个文件。
+internal/server/          HTTP/gRPC 服务装配、wsx WebSocket 生命周期适配（ws.go）、内嵌 OpenAPI 与文档路由。
+internal/service/         传输层适配器；每个资源一个文件，wsx Space 适配位于 ws_space.go。
 internal/biz/             领域模型、用例、仓库接口、错误和生成的 mock。
 internal/data/            仓库实现和存储客户端。
 internal/pkg/database/   数据库封装（dberr、dbutil、sqlcontract、sqlscan、ent、
@@ -57,7 +57,7 @@ internal/pkg/             共享辅助包（errs、consts、logger、pool、trac
                           idgen、timeutil、random、auth、security、i18n、redirect、client、registry、
                           metrics、health、ratelimit、breaker、idempotency、cache、
                           lock、mq、response、crypto、verify、mail、storage、file）。
-internal/job/             Cron 调度器和定时后台任务。
+internal/job/             通用 Cron 调度器；具体业务定时任务在 cmd 组合根注册（如 jobs.go）。
 ```
 
 ## 分层与依赖规则
@@ -110,6 +110,8 @@ internal/job/             Cron 调度器和定时后台任务。
   未知路径。
 - 在调用用例前，于 service 边界校验请求输入。
 - 返回 `biz` 错误。不包含业务规则，不访问存储，不处理 PO。
+- service 可承载 wsx Space 等 WebSocket 传输适配器运行时状态（见
+  `internal/service/ws_space.go`），但仍禁止导入 data、PO 与存储客户端。
 
 **biz（仅 DO）**
 
@@ -144,6 +146,9 @@ internal/job/             Cron 调度器和定时后台任务。
 **server**
 
 - 构建 HTTP/gRPC 服务、应用中间件、注册服务。不做转换，不包含业务逻辑。
+- wsx Space 成员运行时状态由 `service.WSSpace` 持有，`internal/server/ws.go`
+  只负责服务生命周期与帧处理，并委托 `Register`/`Join`/`WrapBinary`；不得在
+  server 中保存成员逻辑或直接依赖 `biz`/`data`。
 - gRPC 一元 RPC 使用 `grpc.Middleware`；流式 RPC 必须显式装配
   `auth.StreamServer` 与统一流拦截器，复用 recovery/tracing/metrics/慢日志/
   RequestID/metadata/限流/errs 归一化，并在每条 `RecvMsg`/`SendMsg` 执行
@@ -204,16 +209,19 @@ go test -tags=integration ./test/integration/...
 模板通过 `github.com/jiaqinglv/wsx` 提供独立于 Kratos 生成流式 RPC 的 WebSocket
 服务能力：
 
-- 依赖在 `go.mod` 中使用伪版本固定（wsx 模块路径未带 `/v2`，Go 模块校验不接受
-  直接引用 v2 tag）；wsx 发布合规版本后可替换为正式版本。
+- 依赖在 `go.mod` 中使用伪版本固定到 wsx v2.3.0 之后的 main 提交（wsx 模块路径
+  未带 `/v2`，Go 模块校验不接受直接引用 v2 tag）；wsx 发布合规版本后可替换为
+  正式版本。
 - `internal/server/ws.go` 的 `NewWSServer` 将 `ws.Server` 适配为 Kratos
-  `transport.Server`；`NewHTTPServerWithStore` 通过 `wsx/adapters/kratos` 经
-  `srv.Handle` 将升级入口注册到 `ws.path`（默认 `/ws`），因此只经过 HTTP filter
-  链，不经过 Kratos 一元 service middleware（鉴权/限流/幂等/超时/慢日志/统一
-  响应信封）。对外监听由 Kratos HTTP 承担；仓库内未配置 TLS，生产 TLS 需在
-  Ingress/网关终止。`ws.addr` 是 wsx 内部回环监听地址（必须为 `localhost` 或
-  回环 IP，默认 `127.0.0.1:0`；wsx 会在该地址绑定完整 HTTP handler，严禁对外
-  暴露）。
+  `transport.Server`，通过 `wsx/adapters/kratos` 的 `MountedServer`/
+  `StartHandlerOnly` 运行（不绑定内部监听端口），二进制处理器用
+  `SetOnBinaryMessage` 注册（v2.3.0 起公开字段 `OnBinaryMessage` 已移除）；
+  `NewHTTPServerWithStore` 通过 `wsx/adapters/kratos` 经 `srv.Handle` 将升级入口
+  注册到 `ws.path`（默认 `/ws`），因此只经过 HTTP filter 链，不经过 Kratos 一元
+  service middleware（鉴权/限流/幂等/超时/慢日志/统一响应信封）。对外监听由
+  Kratos HTTP 承担；仓库内未配置 TLS，生产 TLS 需在 Ingress/网关终止。`ws.addr`
+  仅用于满足 wsx 配置校验（必须为 `localhost` 或回环 IP，默认 `127.0.0.1:0`），
+  handler-only 模式不会绑定监听端口。
 - 认证复用 `auth.Verifier` 校验 wsx AUTH 帧内的 token，成功后用
   `Principal.Subject` 设置客户端名（`ReName`）；`ws.default_accept_auth` 仅用于
   本地开发（dev/test 为 true、生产保持 false），`auth.enabled=true` 时必须为
@@ -223,11 +231,24 @@ go test -tags=integration ./test/integration/...
   `streamLifecycleFilter` 纳入停机拒绝：`ShutdownStreams` 后新的 `/ws` 请求/升级
   返回 503，但过滤器只覆盖升级请求处理器生命周期，已建立的 wsx 连接只由
   `WSServer.Stop`/`ws.Server.Stop` 关闭。
+- 内置 wsx Space 示例位于 `internal/service/ws_space.go`：`WSSpaceAuth.Auth`
+  定义准入策略（默认 `AuthenticatedWSSpaceAuth` 要求已认证），
+  `NewWSSpace(name, auth)` 创建空间，`NewLobbyWSSpace` 使用
+  `WSSpaceLobbyName`（`lobby`）供 `service.ProviderSet` 注入，对外提供
+  `Register`/`Join`/`Broadcast`/`WrapBinary`/`Name`/`MemberCount`；认证成功后
+  自动调用 `Join` 加入，二进制消息类型 `WSSpaceBroadcastMessageType`（120）
+  经 `WrapBinary` 分发并由 `Broadcast` 转发给空间内其他成员。Space 是绑定
+  `*ws.Server`/`*ws.Client` 的 WebSocket 运行时状态，由 service 层适配器持有
+  （`internal/server/ws.go` 通过 `NewWSServerWithStore` 接收 `*service.WSSpace`，
+  只委托注册、加入与消息分发，不保存成员逻辑），禁止进入 biz/data，分层与接入
+  细节见 `docs/ws-api.md`。
 - 配置定义见 `internal/conf/conf.proto` 的 `WS` 与 `configs/config*.yaml`，字段说明
   见 `docs/configuration.md`；完整架构、认证流程、示例与常见问题见 `docs/wsx.md`；
-  单元测试 `internal/server/ws_test.go` 与 `internal/server/ws_edge_test.go` 覆盖
+  单元测试 `internal/server/ws_test.go`、`internal/server/ws_edge_test.go`、
+  `internal/service/ws_space_test.go` 与 `internal/server/ws_space_test.go` 覆盖
   回显、AUTH（含真实客户端拒绝/接受）、自定义路径、Origin、停机 503、Stop 关闭
-  连接与生命周期幂等，端到端集成测试见 `test/integration/ws_test.go`
+  连接与生命周期幂等，以及 Space 的创建/准入/加入/广播与二进制分发，端到端
+  集成测试见 `test/integration/ws_test.go`
   （`make test-integration`）；connect 客户端示例可参考 `ws_test.go`，可运行示例
   位于 `example/echo-server` 与 `example/echo-client`。
 
@@ -369,7 +390,11 @@ go test -tags=integration ./test/integration/...
 - `internal/job` 将 `robfig/cron/v3` 封装为 `transport.Server`；任务支持进程内
   互斥、可续租分布式锁、总时限超时、重试、Trace/Metrics 与 `Trigger` 手动
   触发；停机超时后取消在途任务与 Trigger 并解除 `Start` 等待。解析器会拒绝
-  `@every`、`@daily` 等描述符语法；需要六字段表达式时显式启用秒字段。
+  `@every`、`@daily` 等描述符语法；需要六字段表达式时显式启用秒字段。该包只
+  提供通用调度器，不依赖 `internal/biz`；模板的 Todo 快照任务示例在组合根
+  `cmd/kratos-wsx-layout/jobs.go` 的 `registerTodoJobs` 注册（由
+  `providers.go` 的 `newScheduler` 调用），对应测试位于
+  `cmd/kratos-wsx-layout/jobs_test.go`。
 - `internal/data` 的 `Data` 持有 `*sql.DB`、生成的 ent 客户端、
   `database/ent` 封装、可选 Redis 连接池与雪花生成器，并提供连接池配置、
   启动探测、`Ping`/`PingDatabase`/`PingRedis`、`Database()` 受管 SQL 访问、

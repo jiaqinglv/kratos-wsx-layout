@@ -4,12 +4,12 @@ package ent
 
 import (
 	"fmt"
+	"kratos-wsx-layout/internal/data/ent/todo"
 	"strings"
 	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"kratos-wsx-layout/internal/data/ent/todo"
 	"github.com/google/uuid"
 )
 

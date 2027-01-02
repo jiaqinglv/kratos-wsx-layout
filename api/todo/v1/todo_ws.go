@@ -16,12 +16,19 @@ import (
 
 // WebSocket 二进制消息头，数值避开 wsx 内置类型（1-6）与示例回显 100。
 const (
+	// OperationTodoServiceCreateTodoMessageType 是 CreateTodo 的消息头。
 	OperationTodoServiceCreateTodoMessageType uint32 = 10
+	// OperationTodoServiceDeleteTodoMessageType 是 DeleteTodo 的消息头。
 	OperationTodoServiceDeleteTodoMessageType uint32 = 11
-	OperationTodoServiceGetTodoMessageType    uint32 = 12
-	OperationTodoServiceListTodosMessageType  uint32 = 13
-	OperationTodoServiceSyncTodosMessageType  uint32 = 14
+	// OperationTodoServiceGetTodoMessageType 是 GetTodo 的消息头。
+	OperationTodoServiceGetTodoMessageType uint32 = 12
+	// OperationTodoServiceListTodosMessageType 是 ListTodos 的消息头。
+	OperationTodoServiceListTodosMessageType uint32 = 13
+	// OperationTodoServiceSyncTodosMessageType 是 SyncTodos 的消息头。
+	OperationTodoServiceSyncTodosMessageType uint32 = 14
+	// OperationTodoServiceUpdateTodoMessageType 是 UpdateTodo 的消息头。
 	OperationTodoServiceUpdateTodoMessageType uint32 = 15
+	// OperationTodoServiceWatchTodosMessageType 是 WatchTodos 的消息头。
 	OperationTodoServiceWatchTodosMessageType uint32 = 16
 )
 
@@ -55,8 +62,10 @@ type TodoServiceWsServer interface {
 
 // WsBinaryReply 是处理函数返回的响应 DTO 与请求编码标记。
 type WsBinaryReply struct {
+	// Message 是响应消息体。
 	Message proto.Message
-	Binary  bool
+	// Binary 为 true 时按 protobuf 编码，否则按 protojson 编码。
+	Binary bool
 }
 
 // WsBinaryHandler 是单条二进制请求处理函数。

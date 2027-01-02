@@ -230,14 +230,14 @@ func (x *Bootstrap) GetWs() *WS {
 }
 
 // WS 配置基于 wsx 的 WebSocket 服务；对外监听与升级路由由 Kratos HTTP 承担，
-// addr 仅用于 wsx 内部生命周期监听。
+// wsx 以 handler-only 模式运行，addr 仅用于满足 wsx 配置校验。
 type WS struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 是否启用 wsx WebSocket 服务。
 	Enabled bool `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	// Kratos HTTP 上的 WebSocket 升级路径，默认 /ws。
 	Path string `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	// wsx 内部生命周期监听地址，默认 127.0.0.1:0（不对外暴露）。
+	// wsx 配置校验地址，默认 127.0.0.1:0（handler-only 模式不绑定监听）。
 	Addr string `protobuf:"bytes,3,opt,name=addr,proto3" json:"addr,omitempty"`
 	// 协议版本：auto（默认）、v1 或 v2。
 	ProtocolVersion string `protobuf:"bytes,4,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`

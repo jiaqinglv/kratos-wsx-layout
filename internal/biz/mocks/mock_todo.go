@@ -11,9 +11,9 @@ package mocks
 
 import (
 	context "context"
+	biz "kratos-wsx-layout/internal/biz"
 	reflect "reflect"
 
-	biz "kratos-wsx-layout/internal/biz"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )

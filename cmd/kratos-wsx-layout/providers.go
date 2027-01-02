@@ -164,6 +164,8 @@ func newLocker(c *conf.Lock, d *data.Data) (lock.Locker, error) {
 	}
 }
 
+// newScheduler 根据 cron/jobs 配置创建调度器；cron.enabled 为真时在组合根
+// 注册 Todo 示例任务（具体任务定义见 jobs.go）。
 func newScheduler(
 	c *conf.Cron,
 	jc *conf.Jobs,
@@ -198,7 +200,7 @@ func newScheduler(
 		return nil, err
 	}
 	if c.GetEnabled() {
-		if err := job.RegisterTodoJobs(s, uc, p, logger); err != nil {
+		if err := registerTodoJobs(s, uc, p, logger); err != nil {
 			return nil, err
 		}
 	}

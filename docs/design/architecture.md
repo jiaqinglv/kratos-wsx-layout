@@ -11,7 +11,7 @@
 
 ### 1.1 做得好的部分
 
-- 主要依赖方向得到遵守：`service` 只导入 `api`/`biz`，`biz` 除错误原因枚举外不导入 API/DTO 与 `data`，`data` 实现 `biz` 仓库接口并返回接口类型（`internal/data/todo.go:100-102`）；未发现 `service -> data`、`biz -> data` 等违规 import。新增模块的包内依赖也保持单向：`file` → `storage`/`idgen`/`errs`/`response`，`storage` → 标准库/MinIO SDK，`redirect` 仅依赖标准库；`errs`/`i18n`/`response` 通过 `Redirector` 方法集识别重定向而不反向导入 `redirect`（`internal/pkg/errs/errs.go:344-358`、`internal/pkg/i18n/i18n.go:170-176`）。
+- 主要依赖方向得到遵守：`service` 以 DTO↔DO 适配为主，只导入 `api`/`biz`（`internal/service/ws_space.go` 额外导入 `wsx` 承载 WebSocket 传输运行时状态，不导入 `data`/PO/存储客户端），`biz` 除错误原因枚举外不导入 API/DTO 与 `data`，`data` 实现 `biz` 仓库接口并返回接口类型（`internal/data/todo.go:100-102`）；未发现 `service -> data`、`biz -> data` 等违规 import。新增模块的包内依赖也保持单向：`file` → `storage`/`idgen`/`errs`/`response`，`storage` → 标准库/MinIO SDK，`redirect` 仅依赖标准库；`errs`/`i18n`/`response` 通过 `Redirector` 方法集识别重定向而不反向导入 `redirect`（`internal/pkg/errs/errs.go:344-358`、`internal/pkg/i18n/i18n.go:170-176`）。
 - DO/PO 分离有落点：`biz.Todo` 不依赖 Proto/存储标签，`data` 用 `newTodo`/`toBiz` 做边界转换（`internal/data/todo.go:63-93`）。
 - AIP 过滤/排序在 service 转成存储无关领域树，Ent predicate 只在 data 出现（`internal/service/filter.go:35-41`、`internal/data/todo.go:165-349`），方向符合 AGENTS.md。
 - 错误 envelope、i18n、鉴权、幂等、限流、超时、protovalidate 已形成统一治理链；HTTP `encodeErrorWithLogger`/`encodeError` 对绑定、404/405 等绕过服务中间件链的错误统一走信封（`internal/server/http.go:101-109,267-289`），`errs.Server()` 与 `i18n.TranslateError` 仅在 HTTP（或无 transport 兼容场景）保留有效重定向，gRPC 等非 HTTP transport 统一映射为 `REDIRECT_UNSUPPORTED`（`internal/pkg/errs/errs.go:337-375`、`internal/pkg/i18n/i18n.go:170-180`、`internal/pkg/redirect/redirect.go:55-136`）。实现顺序见 `internal/server/middleware.go:89-150`（与文档顺序的差异见 ARCH-11）。
@@ -24,11 +24,11 @@
 |---|---:|---|
 | `internal/pkg`（含 `database`） | 20,083 | 38 个包（新增 `file`、`redirect`，`storage` 新增 S3 实现）；61 个非测试文件，另有 44,701 行测试（122 个文件） |
 | `internal/pkg/database` | 8,375 | 9 个子包；另有 24,924 行离线测试 |
-| `internal/data` | 5,240 | 手写 `data.go`+`todo.go` 约 823 行，其余为生成 Ent |
-| `internal/server` | 1,065 | HTTP/gRPC/中间件/流治理/健康/文档 |
-| `internal/service` | 690 | `todo.go` 369 行 + `filter.go` 315 行 |
+| `internal/data` | 5,292 | 手写 `data.go`+`todo.go` 约 823 行，其余为生成 Ent |
+| `internal/server` | 1,390 | HTTP/gRPC/中间件/流治理/健康/文档/wsx |
+| `internal/service` | 797 | `todo.go` 369 行 + `filter.go` 315 行 + `ws_space.go` 107 行 |
 | `internal/biz` | 553 | `todo.go` 425 行 |
-| `cmd/kratos-wsx-layout` | 544 | `main.go`、`providers.go`、`wire*.go` |
+| `cmd/kratos-wsx-layout` | 591 | `main.go`、`providers.go`、`jobs.go`、`wire*.go` |
 
 统计口径：`find ... -name '*.go' ! -name '*_test.go'`（未排除生成文件）；包数为 `go list ./internal/pkg/...`。新增模块中 `internal/pkg/file` 685 行、`internal/pkg/storage` 1,125 行（其中 `s3.go` 480 行）、`internal/pkg/redirect` 115 行。依赖面：`go.mod` 43 项直接、106 项间接依赖（较旧快照新增 `github.com/minio/minio-go/v7` 直接依赖，`golang.org/x/text` 由间接转为直接），`go.sum` 473 行，`go list -m all` 485 个模块；`docs/packages/` 32 篇 8,737 行（`docs/packages.md` 848 行）。数字本身不是问题，但反映模板需要收敛的维护面。
 
@@ -37,7 +37,7 @@
 | ID | 严重度 | 状态 | 问题 | 核心证据 |
 |---|---|---|---|---|
 | ARCH-01 | 高 | 未修复 | 传输层与流式治理硬编码 Todo，新增资源/流式接口需跨处修改 | `internal/server/http.go:31-58,118,139-144`、`grpc.go:20-47,69`、`middleware.go:153-160` |
-| ARCH-02 | 高 | 未修复 | `cmd/kratos-wsx-layout` 组合根耦合 Todo 与内存 MQ，扩展需改全局 provider | `cmd/kratos-wsx-layout/providers.go:134-232`、`internal/job/todo.go:16` |
+| ARCH-02 | 高 | 未修复 | `cmd/kratos-wsx-layout` 组合根耦合 Todo 与内存 MQ，扩展需改全局 provider | `cmd/kratos-wsx-layout/providers.go:134-232`、`cmd/kratos-wsx-layout/jobs.go:17` |
 | ARCH-03 | 中 | 未修复 | 事务接缝止于 `*data.Data`，biz 无法编排跨仓库事务 | `internal/data/data.go:301-385`、`internal/biz/todo.go:299-306` |
 | ARCH-04 | 中 | 未修复 | 过滤/排序契约与 Todo 绑定，语义在 biz/service/data 三处重复 | `internal/biz/todo.go:82-359`、`internal/service/filter.go:20-315`、`internal/data/todo.go:165-349` |
 | ARCH-05 | 中 | 未修复 | service/server 依赖具体用例/服务类型，测试与替换接缝跨层泄漏 | `internal/service/todo.go:23-32`、`internal/server/http.go:31-58`、`grpc.go:20-47` |
@@ -45,8 +45,8 @@
 | ARCH-07 | 中 | 未修复 | `Data` 暴露多种存储原语，双事务适配、双 Redis 抽象与驱动能力漂移 | `internal/data/data.go:38-48,144-164,253-299,387-402` |
 | ARCH-08 | 中 | 未修复 | 流式治理有进程级全局停机状态；流校验职责分散且传输间不一致 | `internal/server/shutdown.go:101-112`、`http.go:139-144`、`stream.go:70-101` |
 | ARCH-09 | 低 | 部分修复 | PO 写入转换已单点化、错误映射已补枚举/`dberr`/网络分类；序列化/死锁与真实 PG 错误仍缺 | `internal/data/todo.go:32-74,99-131,386-431`、`api/todo/v1/error_reason.proto:10-16` |
-| ARCH-10 | 低 | 未修复 | Ent 生成物与手写 schema 同树，生成物清单与“无迁移”约定边界不清 | `internal/data/ent/generate.go:5`、`internal/data/ent/migrate/`、`AGENTS.md:165-172` |
-| ARCH-11 | 低 | 未修复 | AGENTS/文档细则与实现漂移（fieldmask、job 独立性、biz 整包导入 API、中间件顺序） | `AGENTS.md:66-73,119-126,147-150`、`internal/job/todo.go:8,16`、`internal/service/todo.go:276-308` |
+| ARCH-10 | 低 | 未修复 | Ent 生成物与手写 schema 同树，生成物清单与“无迁移”约定边界不清 | `internal/data/ent/generate.go:5`、`internal/data/ent/migrate/`、`AGENTS.md:255-260` |
+| ARCH-11 | 低 | 部分修复 | AGENTS/文档细则与实现漂移（fieldmask、biz 整包导入 API、中间件顺序；job 独立性已修复） | `AGENTS.md:85-87,102-110,161-164,191-192`、`internal/service/todo.go:276-308` |
 | ARCH-12 | 中 | 未修复 | 新增对象存储/文件模块未接入装配，预留 S3 配置未被校验，`file.HTTPHandler` 位于 pkg 且绕过业务中间件 | `internal/conf/conf.proto:43-44,324-350`、`internal/conf/validate.go:13-62`、`internal/pkg/file/http.go:15-17,95-181,213-241`、`go.mod:20` |
 | ARCH-13 | 低 | 已修复 | 新增 `redirect` 仅 HTTP 有效且 gRPC/非法 tuple 已隔离，慢日志/指标按 3xx/REDIRECT 记录 | `internal/pkg/redirect/redirect.go:55-136`、`internal/pkg/errs/errs.go:337-402`、`internal/pkg/logger/middleware.go:23-86`、`internal/pkg/metrics/metrics.go:104-161` |
 
@@ -77,15 +77,15 @@
 **证据**：
 
 - 健康探针在组合根写死数据库/Redis 两个探针（`cmd/kratos-wsx-layout/providers.go:134-146`）。
-- 调度器 provider 直接依赖 `*biz.TodoUsecase` 并调用 Todo 专属注册函数（`cmd/kratos-wsx-layout/providers.go:167-206`，尤其 `:170,201`）。
-- 通用调度包内也含 Todo 专属文件（`internal/job/todo.go:16` 接收 `*biz.TodoUsecase`）。
+- 调度器 provider 直接依赖 `*biz.TodoUsecase` 并调用 Todo 专属注册函数（`cmd/kratos-wsx-layout/providers.go:169-208`，尤其 `:172,203`）。
+- 调度器 provider 在组合根注册 Todo 专属任务（`cmd/kratos-wsx-layout/jobs.go:17` 的 `registerTodoJobs` 接收 `*biz.TodoUsecase`）；`internal/job` 本身已不含业务依赖（原 Todo 任务已移出该包，层级违规已修复）。
 - MQ provider 总是创建内存 Broker 并订阅硬编码 `todo.events`，不按 `conf.MQ.Kind` 选择适配器（`cmd/kratos-wsx-layout/providers.go:208-232`，`:209,218`），而 `internal/conf/validate.go:263-277` 只允许 `memory`。
 - 顶层 `wire.Build` 把四层 ProviderSet 与十余个全局 provider 混列（`cmd/kratos-wsx-layout/wire.go:22-48`）。
 - 锁 `kind` 校验在 `conf.Validate` 与 `newLocker` 各实现一次（`internal/conf/validate.go:233-261` 与 `cmd/kratos-wsx-layout/providers.go:153-165`）。
 
 **影响**：
 
-- 替换 Todo 时不仅要改 `service/biz/data`，还必须改 `internal/job` 与 `providers.go`。
+- 替换 Todo 时不仅要改 `service/biz/data`，还必须改组合根 `providers.go`/`jobs.go`（`internal/job` 已恢复为通用调度器，不再随业务替换修改）。
 - 多资源各自需要定时任务时 `newScheduler` 参数膨胀。MQ 的 `Broker` 抽象没有成为装配接缝：无共享 Broker provider，发布端无法从 Wire 注入，切换真实 Broker 必须改 `newMQServer` 并引入新依赖。
 - 配置只支持 memory 易造成能力误判。健康探针、基础设施构造集中在组合根，使其成为最常冲突的“上帝文件”。
 
@@ -93,7 +93,7 @@
 
 - 按资源/基础设施拆分 ProviderSet，并以切片注入注册项：`[]job.Registration`、`[]mq.Subscription`、`[]health.Probe`，Wire 合并，组合根不出现 `*biz.TodoUsecase` 或 `"todo.events"` 字面量。
 - 由基础设施模块提供 `mq.Broker` provider（按 `mq.kind` 选择实现），消费者与发布者共享实例。
-- `internal/job` 只留通用调度器，示例任务移到 `cmd/kratos-wsx-layout` 或独立资源模块。
+- `internal/job` 只留通用调度器，示例任务移到 `cmd/kratos-wsx-layout` 或独立资源模块（已落地：通用调度器位于 `internal/job/scheduler.go`，Todo 示例任务位于 `cmd/kratos-wsx-layout/jobs.go`；进一步按资源拆分注册项）。
 - 健康探针由 `Data`/基础设施接口列表暴露。
 - 配置合法性只在一个权威位置校验。
 
@@ -104,7 +104,7 @@
 - `WithTx` 是 `*data.Data` 的方法，回调内传入事务绑定 `*Data`，注释通过 `NewTodoRepo(txData)` 让仓库使用同一事务（`internal/data/data.go:301-385`，尤其 `:303`）。
 - 本次仅补充了 `ctx`/`fn` 为 nil 的参数校验（`internal/data/data.go:317-322`，测试见 `internal/data/extra_test.go:346-377`），事务接缝位置未变。
 - `biz.TodoRepo` 只有 CRUD 方法，无事务入口，`TodoUsecase` 只持有 `TodoRepo`（`internal/biz/todo.go:299-306,361-418`）。
-- AGENTS.md 禁止 `biz` 导入 `data` 或存储客户端（`AGENTS.md:48-52`）。
+- AGENTS.md 禁止 `biz` 导入 `data` 或存储客户端（`AGENTS.md:85-87`）。
 
 **影响**：
 
@@ -145,7 +145,7 @@
 
 - `TodoService` 持有并接收具体 `*biz.TodoUsecase`（`internal/service/todo.go:23-32`）。
 - HTTP/gRPC 构造器参数是具体 `*service.TodoService`（`internal/server/http.go:31-58`、`internal/server/grpc.go:20-47`）。
-- AGENTS.md 要求“service 测试伪造用例，biz 测试伪造仓库”（`AGENTS.md:147-150`），但 service 测试在仓库层伪造并构造真实 `biz.NewTodoUsecase`（`internal/service/todo_test.go:23-24`、`internal/service/extra_test.go:53`）。
+- AGENTS.md 要求“service 测试伪造用例，biz 测试伪造仓库”（`AGENTS.md:191-192`），但 service 测试在仓库层伪造并构造真实 `biz.NewTodoUsecase`（`internal/service/todo_test.go:23-24`、`internal/service/extra_test.go:53`）。
 - server 测试直接构造 `service.NewTodoService(nil)`（`internal/server/server_test.go:30,54` 等）。
 - 为兼容 Wire 共享幂等 Store，同一逻辑有 `NewX`（可变参数 stores）与 `NewXWithStore` 两套入口，ProviderSet 只用后者（`internal/server/http.go:31-58`、`grpc.go:20-47`、`server.go:8`）。
 
@@ -258,7 +258,7 @@
 **证据**：
 
 - Ent 由 `//go:generate` 触发（`internal/data/ent/generate.go:5`），`make generate` 执行 `go generate ./...`（`Makefile:38-43`），但注释只写“生成 Wire、mock 与整理依赖”，未点名 Ent。
-- AGENTS.md 生成文件保护清单只列 `*.pb.go`、`*_grpc.pb.go`、`*_http.pb.go`、`wire_gen.go`、内嵌 openapi、mocks（`AGENTS.md:167-172`），未列 `internal/data/ent/` 生成代码，而 `Makefile:100` 覆盖率门禁又把 `internal/data/ent/` 当生成代码排除。
+- AGENTS.md 生成文件保护清单只列 `*.pb.go`、`*_grpc.pb.go`、`*_http.pb.go`、`wire_gen.go`、内嵌 openapi、mocks（`AGENTS.md:255-260`），未列 `internal/data/ent/` 生成代码，而 `Makefile:100` 覆盖率门禁又把 `internal/data/ent/` 当生成代码排除。
 - 手写 schema 位于生成树内（`internal/data/ent/schema/todo.go`、`mixin.go`）。
 - 模板约定不提供迁移工具/自动建表（`docs/gap-analysis.md`、`internal/conf/conf.proto:360-363` 保留 `auto_migrate` 为 reserved），但生成目录仍跟踪 `internal/data/ent/migrate/migrate.go`、`schema.go`（生成头 `// Code generated by ent, DO NOT EDIT.`），生成客户端还 import 该包（`internal/data/ent/client.go:15`）。
 
@@ -274,26 +274,25 @@
 - 手写 schema 移出生成目录（如 `internal/data/schema`）或清晰标注归属。
 - 决定是否保留 Ent 默认 `migrate` 生成输出，若保留需说明“仅标准生成代码、不提供迁移工作流”，否则通过生成选项过滤并同步测试。
 
-### ARCH-11 AGENTS/文档细则与实现漂移（低，未修复）
+### ARCH-11 AGENTS/文档细则与实现漂移（低，部分修复）
 
 **证据**：
 
-- AGENTS.md 规定 service 部分更新使用 `fieldmask.Update`（`AGENTS.md:66-73`），实际是手写 `buildTodoPatch`（`internal/service/todo.go:276-308`，校验更严格但未调用库）。
-- AGENTS.md 测试接缝要求 service 测试伪造用例（`AGENTS.md:147-150`），实际 service 测试在 biz 仓库层伪造并以真实 `biz.NewTodoUsecase` 构造 service（`internal/service/todo_test.go:23-24`、`extra_test.go:53`）。
-- `docs/packages.md:3-4` 声称 `internal/pkg` 和 `internal/job` 每个包都与 Todo 示例独立，但 `internal/job/todo.go:8,16` 直接导入 `internal/biz` 并依赖 `*biz.TodoUsecase`。
-- AGENTS.md 允许 `biz` 仅为错误原因枚举导入 `api/...`（`AGENTS.md:48-52`），实际 `internal/biz/todo.go:8` 导入整个生成包 `api/todo/v1` 并引用枚举（`:36-44`），Go 包级导入使 DTO 变化也进入 biz 编译依赖。
+- AGENTS.md 规定 service 部分更新使用 `fieldmask.Update`（`AGENTS.md:102-110`），实际是手写 `buildTodoPatch`（`internal/service/todo.go:276-308`，校验更严格但未调用库）。
+- AGENTS.md 测试接缝要求 service 测试伪造用例（`AGENTS.md:191-192`），实际 service 测试在 biz 仓库层伪造并以真实 `biz.NewTodoUsecase` 构造 service（`internal/service/todo_test.go:23-24`、`extra_test.go:53`）。
+- AGENTS.md 允许 `biz` 仅为错误原因枚举导入 `api/...`（`AGENTS.md:85-87`），实际 `internal/biz/todo.go:8` 导入整个生成包 `api/todo/v1` 并引用枚举（`:36-44`），Go 包级导入使 DTO 变化也进入 biz 编译依赖。
 - 中间件顺序文档与代码漂移：AGENTS.md 与 `docs/configuration.md:289-295` 写为 `幂等 → i18n.Errors → errs 归一化 → protovalidate 校验`，代码实际为 `i18n.Errors → protovalidate 校验 → 幂等 → errs 归一化`（`internal/server/middleware.go:130-150`）。
 
 **影响**：
 
 - 规范与实现不一致时无法以 AGENTS.md 作为可靠审查清单；中间件顺序描述错误会让新增中间件挂错层级（例如决定幂等是否缓存校验错误/语言翻译结果）。
-- “包与 Todo 独立”的文档会误导复用 `internal/job`。
+- （已修复）原 `internal/job` 的 Todo 示例任务已迁移到组合根 `cmd/kratos-wsx-layout/jobs.go`（`registerTodoJobs`），`internal/job` 不再导入 `internal/biz`，`docs/packages.md` 与 `docs/packages/job.md` 的“通用调度器与 Todo 示例独立”表述已与实现一致。
 - 整包导入 API 使错误原因与 DTO 生成包耦合，拆分 API 包或替换传输契约时 biz 被动跟随变更。
 
 **建议**：
 
 - 对齐 fieldmask 规则（真正采用 `fieldmask.Update` 并保留可变字段校验，或把 AGENTS.md 表述改为“可手写等价补丁构建并校验只读/未知路径”）。
-- 把 Todo 示例任务移出通用 `internal/job` 或修正文档。
+- 把 Todo 示例任务移出通用 `internal/job` 或修正文档（已完成：任务迁至 `cmd/kratos-wsx-layout/jobs.go`，相关测试移至 `jobs_test.go`，文档已同步）。
 - 若需 biz 与 API 生成包解耦，将错误原因放到轻量独立生成包/仅含常量输出，否则在规则中明确整包导入取舍。
 - 以当前 `middleware.go` 为准同步 AGENTS.md 与 `docs/configuration.md` 的中间件顺序，并补顺序断言测试。
 
@@ -396,6 +395,6 @@
 ## 5. 相关文件
 
 - 规范与既有文档：`AGENTS.md`（分层与依赖规则、生成物/测试接缝约定）；`docs/configuration.md`（配置项、启动校验、中间件顺序、预留 S3 说明）；`docs/database-orm.md`（Ent 选型与替换边界）；`docs/gap-analysis.md`（能力补齐清单与依赖状态）；`docs/packages.md`、`docs/packages/`（各包 API，含 `packages/file.md`、`packages/redirect.md`、`packages/storage.md`）；`README.md`（第 349-351 行 client/registry 运行时描述与实际装配不一致）。
-- 分层与传输：`cmd/kratos-wsx-layout/wire.go`、`wire_gen.go`、`providers.go`、`main.go`；`internal/server/http.go`、`grpc.go`、`middleware.go`、`stream.go`、`shutdown.go`、`grpc_health.go`、`openapi.go`；`internal/service/todo.go`、`filter.go`、`service.go`；`internal/biz/todo.go`、`biz.go`；`internal/data/data.go`、`todo.go`、`ent/schema/todo.go`、`ent/schema/mixin.go`、`ent/generate.go`、`ent/migrate/`；`internal/job/scheduler.go`、`todo.go`。
+- 分层与传输：`cmd/kratos-wsx-layout/wire.go`、`wire_gen.go`、`providers.go`、`jobs.go`、`main.go`；`internal/server/http.go`、`grpc.go`、`middleware.go`、`stream.go`、`shutdown.go`、`grpc_health.go`、`openapi.go`；`internal/service/todo.go`、`filter.go`、`service.go`；`internal/biz/todo.go`、`biz.go`；`internal/data/data.go`、`todo.go`、`ent/schema/todo.go`、`ent/schema/mixin.go`、`ent/generate.go`、`ent/migrate/`；`internal/job/scheduler.go`。
 - 基础设施与配置：`internal/conf/conf.proto`、`validate.go`、`database.go`；`internal/pkg/database/ent/db.go`、`redis/redis.go`、`dberr/errors.go`；`internal/pkg/health/health.go`；`internal/pkg/i18n/i18n.go`、`response/`、`auth/`、`redirect/redirect.go`；`internal/pkg/storage/storage.go`、`s3.go`；`internal/pkg/file/file.go`、`http.go`；`internal/pkg/cache/`、`client/`、`registry/`、`mq/` 等未装配按需模块。
 - 生成与测试：`Makefile`、`buf.gen.yaml`、`buf.gen.config.yaml`、`cmd/openapi-envelope/main.go`；`api/todo/v1/todo.proto`、`todo_http.pb.go`；`internal/service/todo_test.go`、`extra_test.go`、`internal/server/server_test.go`、`redirect_test.go`；`test/integration/contract_test.go`、`harness_test.go`、`http_test.go`。

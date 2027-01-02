@@ -92,8 +92,12 @@ func TestWSServerWithTodoBinaryMessage(t *testing.T) {
 		},
 	)
 	svc := service.NewTodoService(biz.NewTodoUsecase(repo))
+	space, err := service.NewLobbyWSSpace()
+	if err != nil {
+		t.Fatalf("NewLobbyWSSpace() error = %v", err)
+	}
 	bc := wsEdgeBootstrap("/ws", true)
-	wsSrv, err := NewWSServerWithStore(bc, logger, nil, svc)
+	wsSrv, err := NewWSServerWithStore(bc, logger, nil, svc, space)
 	if err != nil {
 		t.Fatalf("NewWSServerWithStore() error = %v", err)
 	}

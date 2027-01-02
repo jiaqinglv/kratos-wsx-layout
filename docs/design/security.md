@@ -263,7 +263,7 @@ gRPC：一元链同 unary；流式链由 streamServerInterceptor 组装（不含
   HTTP 80/8000 与 gRPC 9000 端口；`configs/config.prod.yaml` 没有相应 TLS 或反代
   前置声明。wsx 也只在 Kratos HTTP 明文监听上注册 `/ws`，仓库未接入 wsx 的
   `RequireTLS`/代理解析等选项；`validateWS` 虽强制 `ws.addr` 为回环地址（见
-  SEC-19），但该回环监听同样只有明文 HTTP。
+  SEC-19），但 wsx 当前采用 handler-only 模式，不绑定该地址的内部监听。
 - **影响**：Bearer JWT、Session Token、OAuth2 客户端凭据（出站）、数据库 DSN
   与 Redis 密码若没有外部 Ingress/Service Mesh 强制 TLS，会以明文在网络上传输；
   gRPC 服务间调用同样默认明文；错误配置时模板不会拒绝启动，安全完全依赖未写入

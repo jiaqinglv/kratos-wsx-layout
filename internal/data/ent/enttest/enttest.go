@@ -9,8 +9,9 @@ import (
 	// required by schema hooks.
 	_ "kratos-wsx-layout/internal/data/ent/runtime"
 
-	"entgo.io/ent/dialect/sql/schema"
 	"kratos-wsx-layout/internal/data/ent/migrate"
+
+	"entgo.io/ent/dialect/sql/schema"
 )
 
 type (

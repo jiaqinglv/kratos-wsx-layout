@@ -446,13 +446,13 @@ s, err := job.NewScheduler(job.SchedulerOptions{
 if err != nil {
 	return err
 }
-if err := s.AddJobWithOptions("todo-snapshot", "* * * * * *", func(ctx context.Context) error {
+if err := s.AddJobWithOptions("example-job", "* * * * * *", func(ctx context.Context) error {
 	// 执行任务，或提交到 internal/pkg/pool。
 	return nil
-}, job.JobOptions{Timeout: 10 * time.Second, Retries: 3, LockKey: "job:snapshot"}); err != nil {
+}, job.JobOptions{Timeout: 10 * time.Second, Retries: 3, LockKey: "job:example"}); err != nil {
 	return err
 }
-err = s.Trigger(ctx, "todo-snapshot") // 手动触发，复用锁、超时与重试逻辑
+err = s.Trigger(ctx, "example-job") // 手动触发，复用锁、超时与重试逻辑
 ```
 
 调度必须使用 Cron 表达式。解析器会拒绝 `@every 1m`、`@daily` 等描述符语法；
@@ -469,6 +469,11 @@ nil 任务、空名称、重复名称、非法表达式或被拒绝的描述符�
 正在运行的任务，超过停机超时后取消在途任务与手动 `Trigger` 的上下文并解除
 `Start` 等待。需要后台并发执行时提交到有界的 `internal/pkg/pool`，但任务本身
 应使用阻塞式 `pool.Run` 并返回错误，以便调度器执行重试、超时与锁管理。
+
+`internal/job` 只包含通用调度器，不导入 `internal/biz` 等业务或存储层包；
+模板的 Todo 快照示例任务（`todo-snapshot`）在组合根
+`cmd/kratos-wsx-layout/jobs.go` 中通过 `registerTodoJobs` 注册，详细说明见
+[job 详细文档](packages/job.md)。
 
 消息队列消费者使用 `internal/pkg/mq`，在 `cmd/kratos-wsx-layout` 作为额外的
 `transport.Server` 与 Cron 调度器一起启动和停止，共享 Kratos 应用生命周期。
@@ -629,8 +634,9 @@ Health 服务实时执行探针（singleflight 合并并发、Watch 复用 250ms
 时还会挂载 `/debug/pprof/`。HTTP 服务关闭了 Kratos 服务级超时，
 `server.http.timeout` 由中间件仅施加于一元 RPC；SSE/WebSocket 流与基础设施
 端点不受该超时限制。wsx 的 `/ws` 路由经 `srv.Handle` 注册，只经过 HTTP filter
-链而不经过一元中间件；其升级请求受 `streamLifecycleFilter` 保护（`ShutdownStreams`
-后返回 503），已建立的 wsx 连接由 `WSServer.Stop`（`ws.Server.Stop`）关闭。
+链而不经过一元中间件；wsx 以 handler-only 模式运行（`StartHandlerOnly`，不绑定
+内部监听），其升级请求受 `streamLifecycleFilter` 保护（`ShutdownStreams` 后返回
+503），已建立的 wsx 连接由 `WSServer.Stop`（`ws.Server.Stop`）关闭。
 `main.go` 配置 15s 停机超时并在 `BeforeStop` 调用 `server.ShutdownStreams()`
 取消活跃流上下文并拒绝新增长连接。
 

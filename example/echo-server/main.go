@@ -22,28 +22,28 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18080", "Kratos HTTP 对外监听地址")
-	wsAddr := flag.String("ws-addr", "127.0.0.1:0", "wsx 内部生命周期监听地址")
 	path := flag.String("path", "/ws", "WebSocket 升级路由路径")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	// 创建 wsx Server：对外连接由 Kratos HTTP 承担，wsx 仅监听内部回环端口。
+	// 创建 wsx Server：对外连接由 Kratos HTTP 承担，wsx 以 handler-only 运行，
+	// Addr 仅用于满足 wsx 配置校验，不会绑定监听端口。
 	// DefaultAcceptAuth 为 true 方便本地演示，生产环境应关闭并配置真实认证。
 	wsCfg := &ws.WSConfig{
-		Addr:              *wsAddr,
+		Addr:              "127.0.0.1:0",
 		MaxConnections:    100,
 		EnableHeartbeat:   false,
 		DefaultAcceptAuth: true,
 	}
 	wsSrv, err := ws.NewServer(context.Background(), wsCfg, logger, func(s *ws.Server) {
 		// 二进制消息：按原消息类型回显 payload。
-		s.OnBinaryMessage = func(messageType uint32, c *ws.Client, message *[]byte) error {
+		s.SetOnBinaryMessage(func(messageType uint32, c *ws.Client, message *[]byte) error {
 			if message == nil {
 				return nil
 			}
 			return c.SendData(ws.ClientMessageType(messageType), string(*message))
-		}
+		})
 		// 文本事件：以 SYS_MESSAGE 回显原事件名与事件数据。
 		s.OnTextMessage = func(c *ws.Client, eventName string, message *[]byte) error {
 			if message == nil {
@@ -64,8 +64,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 启动 wsx 生命周期（同步绑定内部监听地址）。
-	if err := wsSrv.Start(context.Background()); err != nil {
+	// 启动 wsx 生命周期（StartHandlerOnly，不绑定内部监听地址）。
+	if err := kratosadapter.NewMountedServer(wsSrv).Start(context.Background()); err != nil {
 		logger.Error("start ws server failed", slog.Any("error", err))
 		os.Exit(1)
 	}
@@ -80,7 +80,7 @@ func main() {
 
 	httpErr := make(chan error, 1)
 	go func() { httpErr <- httpSrv.Start(context.Background()) }()
-	logger.Info("echo server listening", slog.String("addr", *addr), slog.String("path", *path), slog.String("ws_addr", wsSrv.Addr()))
+	logger.Info("echo server listening", slog.String("addr", *addr), slog.String("path", *path))
 
 	// 等待退出信号或 HTTP 服务异常退出。
 	sigCh := make(chan os.Signal, 1)

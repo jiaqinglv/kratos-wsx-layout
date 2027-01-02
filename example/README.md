@@ -14,9 +14,10 @@ go run ./example/echo-server
 可用参数：
 
 - `-addr`：Kratos HTTP 对外监听地址，默认 `127.0.0.1:18080`
-- `-ws-addr`：wsx 内部回环监听地址，默认 `127.0.0.1:0`（会绑定完整 wsx HTTP
-  handler，必须仅绑定回环地址且严禁对外暴露）
 - `-path`：WebSocket 升级路由，默认 `/ws`
+
+示例以 handler-only 模式运行 wsx（`MountedServer.Start` 调用
+`StartHandlerOnly`），`WSConfig.Addr` 仅用于满足 wsx 配置校验，不会绑定监听端口。
 
 示例将 `ws.WSConfig` 配置为 `MaxConnections: 100`、`EnableHeartbeat: false`、
 `DefaultAcceptAuth: true`，并在连接成功、关闭时打印日志；二进制消息按原
@@ -78,7 +79,7 @@ go run ./example/echo-client -url ws://127.0.0.1:8000/ws -token demo-token
 - 生产认证复用模板的 `auth.Verifier`（JWT/Session/OAuth2），校验 AUTH
   消息中的 token；客户端需在 `ClientAuthMessage.Token` 中携带有效凭据，
   而不是示例中的 `demo-token`。
-- `ws.addr` 是 wsx 内部回环监听地址（会绑定完整 wsx HTTP handler），对外监听由
-  Kratos HTTP 承担；仓库内未配置 TLS（生产 TLS 需前置 Ingress/网关终止）；
-  `ws.path` 被纳入停机 503 拒绝，已建立的 wsx 连接由 `WSServer.Stop`/
-  `ws.Server.Stop` 关闭。
+- wsx 以 handler-only 模式运行，不绑定内部监听端口；`ws.addr` 仅用于满足 wsx
+  配置校验（默认 `127.0.0.1:0`，主机须为回环地址），对外监听由 Kratos HTTP 承担；
+  仓库内未配置 TLS（生产 TLS 需前置 Ingress/网关终止）；`ws.path` 被纳入停机
+  503 拒绝，已建立的 wsx 连接由 `WSServer.Stop`/`ws.Server.Stop` 关闭。

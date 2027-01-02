@@ -57,7 +57,14 @@ func wireApp(bootstrap *conf.Bootstrap, logger *slog.Logger) (*kratos.App, func(
 	}
 	store := newIdempotencyStore(bootstrap)
 	grpcServer := server.NewGRPCServerWithStore(bootstrap, todoService, logger, tracerProvider, exporter, checker, verifier, store)
-	wsServer, err := server.NewWSServerWithStore(bootstrap, logger, verifier, todoService)
+	wsSpace, err := service.NewLobbyWSSpace()
+	if err != nil {
+		cleanup3()
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	wsServer, err := server.NewWSServerWithStore(bootstrap, logger, verifier, todoService, wsSpace)
 	if err != nil {
 		cleanup3()
 		cleanup2()

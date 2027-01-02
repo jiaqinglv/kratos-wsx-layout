@@ -5,14 +5,14 @@ package ent
 import (
 	"context"
 	"fmt"
+	"kratos-wsx-layout/internal/data/ent/predicate"
+	"kratos-wsx-layout/internal/data/ent/todo"
 	"math"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"kratos-wsx-layout/internal/data/ent/predicate"
-	"kratos-wsx-layout/internal/data/ent/todo"
 	"github.com/google/uuid"
 )
 

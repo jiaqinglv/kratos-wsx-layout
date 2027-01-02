@@ -800,7 +800,7 @@
   `cmd/kratos-wsx-layout/providers.go`、`internal/server/middleware.go`
 - 消息队列：`internal/pkg/mq/mq.go`、`internal/pkg/mq/memory.go`、
   `internal/pkg/mq/consumer.go`
-- 调度器：`internal/job/scheduler.go`、`internal/job/todo.go`、
+- 调度器：`internal/job/scheduler.go`、`cmd/kratos-wsx-layout/jobs.go`、
   `configs/config.yaml`
 - Worker 池：`internal/pkg/pool/pool.go`
 - 限流：`internal/pkg/ratelimit/ratelimit.go`

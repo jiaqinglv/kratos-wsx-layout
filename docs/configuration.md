@@ -178,7 +178,7 @@ OAuth2 校验器。
 |---|---|---|
 | `ws.enabled` | 启用 wsx WebSocket 服务 | `${WS_ENABLED:true}` |
 | `ws.path` | 注册到 Kratos HTTP 的升级路径；非空时必须以 `/` 开头，空值代码回退 `/ws` | `/ws` |
-| `ws.addr` | wsx 内部回环监听地址（`host:port`；会绑定完整 wsx HTTP handler，主机须为 `localhost`、`127.0.0.0/8` 或 `::1`，严禁对外暴露） | `127.0.0.1:0` |
+| `ws.addr` | wsx 配置校验地址（`host:port`；handler-only 模式不绑定监听端口，主机须为 `localhost`、`127.0.0.0/8` 或 `::1`） | `127.0.0.1:0` |
 | `ws.protocol_version` | 协议版本：`auto`、`v1` 或 `v2`；空值按 wsx 默认归一化为 `auto`，其他非法值启动校验失败 | `auto` |
 | `ws.max_connections` | 最大连接数；不可为负，0 使用 wsx 默认值 10000 | `10000` |
 | `ws.max_message_size` | 单帧最大字节数；不可为负，0 使用 wsx 默认值 4MB，wsx 固定上限 4MB | `4194304` |
@@ -200,8 +200,10 @@ OAuth2 校验器。
 `auth.Verifier`（JWT/Session/OAuth2）校验，成功后以 `Principal.Subject` 设置
 wsx 客户端名；`auth.enabled=false` 时需显式配置 `ws.default_accept_auth=true`
 才会放行，`auth.enabled=true` 时该值必须为 false（启动校验拒绝，`NewWSServer`
-也会忽略）。`ws.addr` 是 wsx 内部回环监听地址（会绑定完整 wsx HTTP handler），
-严禁对外暴露；仓库内 Kratos HTTP 未配置 TLS，生产 TLS 需在 Ingress/网关终止。
+也会忽略）。wsx 通过 `kratosadapter.MountedServer`/`StartHandlerOnly` 以
+handler-only 模式运行，不绑定内部监听；`ws.addr` 仅用于满足 wsx 配置校验
+（默认 `127.0.0.1:0`，启动校验仍要求回环主机），严禁将其当作对外监听使用；
+仓库内 Kratos HTTP 未配置 TLS，生产 TLS 需在 Ingress/网关终止。
 
 `internal/conf/validate.go` 的 `validateWS` 会在启动时校验上述路径、回环地址、
 协议版本、`auth.enabled` 与 `ws.default_accept_auth` 组合以及超时/容量字段；

@@ -4,19 +4,22 @@
 对外连接与升级路由由 Kratos HTTP 监听并分发给 wsx；仓库内 Kratos HTTP 未配置 TLS，
 生产环境的 TLS 必须在 Ingress/网关等前置层终止（或另行添加 TLS ServerOption），
 wsx 自身的 `RequireTLS`/代理解析等设置也未接入本模板配置。wsx 负责协议帧、认证
-回调、心跳、连接管理、消息回调与客户端关闭；业务代码位于 `internal/server/ws.go`。
+回调、心跳、连接管理、消息回调与客户端关闭；传输适配代码位于
+`internal/server/ws.go`，Space 运行时示例位于 `internal/service/ws_space.go`。
 
 ## 依赖与版本说明
 
 - `go.mod` 中固定为：
 
 ```text
-github.com/jiaqinglv/wsx v0.0.0-20261230122212-f097286e69e1
+github.com/jiaqinglv/wsx v0.0.0-20270102112402-971255f5acc3
 ```
 
-- 该伪版本对应 wsx `v2.2.1` 的提交（`f097286`）。wsx 模块路径尚未带 `/v2` 后缀，Go 模块
-  校验不接受直接引用 v2 tag，因此模板以伪版本锁定；wsx 发布符合 Go 模块语义的
-  正式版本后，可替换为正式版本号并执行 `go mod tidy`。
+- 该伪版本对应 wsx `v2.3.0` 之后的 main 提交（`971255f`，包含 v2.3.0 的
+  性能架构整改、消息路由 API、Kratos `StartHandlerOnly`/`MountedServer` 规范对齐
+  以及 gin 依赖 CVE 修复）。wsx 模块路径尚未带 `/v2` 后缀，Go 模块校验不接受
+  直接引用 v2 tag，因此模板以伪版本锁定；wsx 发布符合 Go 模块语义的正式版本后，
+  可替换为正式版本号并执行 `go mod tidy`。
 - 接入使用 wsx 的可选适配包 `github.com/jiaqinglv/wsx/adapters/kratos`；根包保持
   框架无关的 `ws.Server` 与标准库 `http.Handler` 入口。
 
@@ -31,14 +34,18 @@ client --ws/wss--> Kratos HTTP :8000 (ws.path=/ws)
                          ▼
              ws.Client（心跳/读空闲/发送队列/AUTH）
 
-wsx 内部回环监听：ws.addr（默认 127.0.0.1:0；绑定完整 wsx HTTP handler，严禁对外暴露）
+wsx 生命周期：MountedServer.Start → StartHandlerOnly（不绑定监听；ws.addr 仅用于配置校验）
 ```
 
 - **WSServer 适配器**：`internal/server/ws.go` 的 `WSServer` 包装 `*ws.Server`，
-  实现 Kratos `transport.Server` 的 `Start`/`Stop`。`NewWSServer` 根据 `ws` 配置
-  构造 `ws.WSConfig`，注册 `OnAuth`、`OnBinaryMessage`、`OnTextMessage`、
+  实现 Kratos `transport.Server` 的 `Start`/`Stop`，生命周期委托
+  `kratosadapter.MountedServer`（`Start` 调用 `ws.Server.StartHandlerOnly`，
+  不绑定内部监听）。`NewWSServer` 根据 `ws` 配置构造 `ws.WSConfig`，注册
+  `OnAuth`、`SetOnBinaryMessage`（wsx v2.3.0 起 `OnBinaryMessage` 公开字段已移除，
+  统一通过 `SetOnBinaryMessage` 或 `BinaryRouter` 发布处理器）、`OnTextMessage`、
   `OnClosed` 与连接建立回调。`ws.enabled=false` 时返回空壳对象，`Start`/`Stop`
-  为空操作，`Path()`/`Addr()` 返回空字符串。
+  为空操作，`Path()`/`Addr()` 返回空字符串；启用时 handler-only 模式不监听网络，
+  `Addr()` 也始终为空字符串。
 - **Kratos HTTP 路由**：`NewHTTPServerWithStore` 将 `ws.path`（默认 `/ws`）交给
   `streamLifecycleFilter`，并在业务 HTTP 路由之后调用
   `kratosadapter.RegisterPath(srv, path, wsServer)` 经 `srv.Handle` 注册升级入口。
@@ -49,15 +56,20 @@ wsx 内部回环监听：ws.addr（默认 127.0.0.1:0；绑定完整 wsx HTTP ha
   `slog` 输出。`server.http.timeout` 的一元超时中间件不会作用于该路由，且服务
   通过 `http.Timeout(0)` 关闭了 Kratos 默认的 1 秒服务级超时，避免截断升级握手
   与长连接。
-- **内部回环监听地址**：`ws.addr` 默认 `127.0.0.1:0`。wsx `Start` 会在该地址上
-  绑定完整的 wsx HTTP handler（例如 `GET /` 同样可能触发升级），并非仅占用端口
-  的生命周期空监听。启动校验要求 `ws.addr` 的主机必须是回环地址（`localhost`、
-  `127.0.0.0/8` 或 `::1`），`0.0.0.0:0`、`:0` 与公网地址会启动失败。该端口只供
-  内部使用，严禁暴露到公网、Service 或容器端口映射；对外仍只访问 Kratos HTTP
-  的 `ws.path`。
+- **handler-only 生命周期**：`WSServer.Start` 经 `kratosadapter.MountedServer`
+  调用 `ws.Server.StartHandlerOnly`，只启动状态机/心跳等生命周期，不绑定网络
+  端口；对外监听完全由 Kratos HTTP 承担。`ws.addr` 仅用于满足 wsx 配置校验
+  （wsx 要求非空合法地址，代码在空值时回退 `127.0.0.1:0`）；模板启动校验仍要求
+  `ws.addr` 主机为回环地址（`localhost`、`127.0.0.0/8` 或 `::1`），
+  `0.0.0.0:0`、`:0` 与公网地址会启动失败。该配置不会产生监听端口，但仍应保持
+  回环默认值，避免被误用于独立监听场景。
 - **装配**：`WSServer` 在 `internal/server.ProviderSet` 注册，由 Wire 注入
-  `cmd/kratos-wsx-layout/wire_gen.go`；`main.newApp` 将 `wsServer` 与其他
-  `transport.Server` 一起交给 Kratos 管理。
+  `cmd/kratos-wsx-layout/wire_gen.go`；`service.ProviderSet` 注册
+  `NewLobbyWSSpace`，Wire 调用 `service.NewLobbyWSSpace()` 创建 `*service.WSSpace`
+  并传给 `server.NewWSServerWithStore(bootstrap, logger, verifier, todoService,
+  wsSpace)`。`WSServer` 只持有/委托 `*service.WSSpace`，`wsServerOptions.newSpace`
+  默认指向 `service.NewLobbyWSSpace`（测试可注入 Space 构造错误）。
+  `main.newApp` 将 `wsServer` 与其他 `transport.Server` 一起交给 Kratos 管理。
 - **停机与长连接跟踪**：`ws.path` 被纳入 `internal/server/http.go` 的
   `streamLifecycleFilter`，但该过滤器只覆盖升级请求处理器的生命周期；wsx
   `UpgradeHTTP` 在 hijack 后立即返回，因此过滤器不会跟踪已建立的 wsx 连接。
@@ -82,7 +94,7 @@ wsx 内部回环监听：ws.addr（默认 127.0.0.1:0；绑定完整 wsx HTTP ha
 |---|---|---|---|
 | `ws.enabled` | 启用 wsx WebSocket 服务 | `${WS_ENABLED:true}` | 关闭时跳过路由注册与生命周期 |
 | `ws.path` | Kratos HTTP 上的升级路径 | `/ws` | 非空时必须以 `/` 开头；代码在空值时回退 `/ws` |
-| `ws.addr` | wsx 内部回环监听地址（会绑定完整 wsx HTTP handler，严禁对外暴露） | `127.0.0.1:0` | 必须为 `host:port`，主机仅允许 `localhost`、`127.0.0.0/8` 或 `::1`；空值由代码回退 `127.0.0.1:0` |
+| `ws.addr` | wsx 配置校验地址（handler-only 模式不绑定监听端口） | `127.0.0.1:0` | 必须为 `host:port`，主机仅允许 `localhost`、`127.0.0.0/8` 或 `::1`；空值由代码回退 `127.0.0.1:0` |
 | `ws.protocol_version` | 协议版本：`auto`、`v1` 或 `v2` | `auto` | 其他值启动校验失败；空值由 wsx 归一化为 `auto`；`auto` 优先 v2 并兼容 v1 |
 | `ws.max_connections` | 最大连接数 | `10000` | 不可为负；`0` 使用 wsx 默认值 10000 |
 | `ws.max_message_size` | 单帧最大字节数 | `4194304`（4MB） | 不可为负；`0` 使用 wsx 默认 4MB；wsx 固定上限 4MB |
@@ -128,7 +140,9 @@ WebSocket 路由不使用 HTTP `Authorization: Bearer` 中间件；认证通过 
      非空白且 `auth.Verifier` 非 nil；随后调用 `verifier.Verify(ctx, token)`，
      失败返回错误拒绝认证；成功后若返回的 `Principal.Subject` 非空，会调用
      `c.ReName(principal.Subject)` 将 wsx 客户端名设为该 subject，再调用
-     `c.SetAuth(true)`。
+     `c.SetAuth(true)`；
+   - 认证成功后 `OnAuth` 继续调用 `WSSpace.Join` 将客户端加入注入的 Space（默认
+     `lobby`），加入失败同样返回错误。认证失败不会加入空间。
 4. `auth.Verifier` 由 `cmd/kratos-wsx-layout/providers.go` 的
    `newAuthVerifier` 构造：
    - `auth.enabled=false`：返回空的 `auth.Chain{}`，`Verify` 没有可用校验器，
@@ -154,35 +168,83 @@ WebSocket 路由不使用 HTTP `Authorization: Bearer` 中间件；认证通过 
 
 - `echoWSBinary(messageType, c, message)`：收到二进制消息后按原消息类型
   `c.SendData(ws.ClientMessageType(messageType), string(*message))` 回显；`nil`
-  payload 直接忽略。可替换为 `OnBinaryMessage` 业务处理器，例如路由到 `service`/
-  `biz` 或空间广播 `sender.SendAllSpace`。
+  payload 直接忽略。实际注册链为 `space.WrapBinary(registerWsBiary(...))`，
+  Space 广播消息头（120）在内置 `service.WSSpace` 中处理，其余消息头进入 Todo
+  WS 分发或回显；业务可在 `SetOnBinaryMessage` 中继续路由到 `service`/`biz` 或
+  自定义空间广播。
 - `echoWSText(c, eventName, message)`：收到 `SYS_MESSAGE`/文本事件后，以
   `ws.SYS_MESSAGE` 回显 `ws.EventMessage{EventName: eventName, Data: *message}`；
   可替换为 `OnTextMessage` 事件名分发、业务处理或自定义 `OnEventMessage`。
-- `OnAuth`：替换为项目自己的认证决策；如仍复用模板认证，可保留
-  `newWSAuthHandler` 或在其中补充会话恢复/权限映射。
+- `OnAuth`：由 `newWSAuthHandler` 完成认证决策后调用 `space.Join(c)`；替换为项目
+  自己的认证决策时，如仍需要 Space 能力，应在认证成功后自行调用
+  `WSSpace.Join`，或在其中补充会话恢复/权限映射。
 - `OnClosed` 与连接建立回调：当前打印 `client_id` 日志，可按需清理连接状态、
   取消订阅或记录指标。
 
 回调运行在 wsx 回调/连接处理链路中，应避免长时间阻塞；需要耗时业务处理时
 应尽快入队或交给有界并发池，并注意发送队列容量与慢消费者行为。
 
+## Space 示例（lobby）
+
+模板内置一个位于 `internal/service/ws_space.go` 的 wsx Space 运行时示例，用于
+演示按空间广播，同时保持分层边界：Space 绑定 `*ws.Server`/`*ws.Client`，属于
+WebSocket 传输适配器运行时状态，由 `service` 层持有，禁止进入 `biz`/`data`。
+
+- **创建与准入**：`NewWSSpace(name string, auth WSSpaceAuth)` 接受名称与准入策略
+  接口（`Auth(c *ws.Client) bool`）；名称为空或 `auth` 为 nil 返回错误。
+  `AuthenticatedWSSpaceAuth` 是默认策略（要求 `c.IsAuthenticated()`），
+  `NewLobbyWSSpace()` 使用 `WSSpaceLobbyName = "lobby"` 与默认策略创建模板内置
+  Lobby Space。`WSSpace.Name` 从 `ws.Space.GetName()` 读取名称，不再重复保存。
+- **注册与加入**：`WSSpace.Register(srv *ws.Server)` 调用 `Server.JoinSpace`，在
+  `ws.NewServer` 之后、服务启动之前执行；`WSSpace.Join(c *ws.Client)` 在 `OnAuth`
+  认证成功后调用。`WSSpace.MemberCount()` 返回当前成员数，测试用其等待客户端入组。
+- **二进制分发与广播**：`WSServer` 通过 `SetOnBinaryMessage` 注册
+  `space.WrapBinary(registerWsBiary(...))`。`WrapBinary` 忽略 `nil` 消息：消息头为
+  `WSSpaceBroadcastMessageType`（120）时调用 `WSSpace.Broadcast`，将其余消息交给
+  `next`（Todo WS API 或 `echoWSBinary`）。`Broadcast` 校验 `c.GetSpace(name)`
+  是否为该 Space，未入组客户端返回 `ws: client is not in space`；校验通过后按空间
+  名称调用 `Client.SendAllSpace` 排除发送者，并将消息封装为
+  `{"from":<client_id>,"data":"<raw payload>"}` 广播给其他成员。
+- **Wire 装配**：`service.ProviderSet` 注册 `NewTodoService` 与 `NewLobbyWSSpace`；
+  `cmd/kratos-wsx-layout/wire_gen.go` 调用 `service.NewLobbyWSSpace()` 并传给
+  `server.NewWSServerWithStore`；`NewWSServer` 未注入 Space 时也通过
+  `wsServerOptions.newSpace`（默认 `service.NewLobbyWSSpace`）创建默认 Space。
+- **清理与持久化**：连接关闭后由 wsx 清理空间成员关系；模板不持久化 Space，也
+  不提供 Repo/数据库表。
+- **多空间扩展**：可用 `NewWSSpace(name, customAuth)` 创建不同名称与准入策略的
+  Space；当前 `WSServer` 只自动加入单个注入的 Space，多空间同时接入需要扩展
+  `WSServer` 的构造、`OnAuth` 加入与消息路由。需要业务代码触发广播或在 `biz`
+  暴露能力时，在 `biz` 定义与 wsx 无关的端口接口，由 `service.WSSpace` 适配，
+  禁止 `biz`/`data` 导入 `wsx` 或持有 `*ws.Client`。
+
+更完整的 API 契约、客户端调用与分层说明见 [WebSocket API 方案](ws-api.md)。
+
 ## 测试
 
 - `internal/server/ws_test.go` 覆盖：禁用与默认配置、非法配置、AUTH handler
   （默认放行、缺失/非法 AUTH、空白 token、nil verifier、拒绝/接受校验器）、
   nil 消息回显、通过真实 Kratos HTTP 服务与 `wsx/connect` 客户端完成升级、
-  AUTH、二进制回显与文本事件回显，以及 `streamLifecycleFilter` 对 `/ws` 的
-  升级请求生命周期处理。
+  AUTH、二进制回显与文本事件回显、`streamLifecycleFilter` 对 `/ws` 的
+  升级请求生命周期处理，以及 handler-only 模式下 `Addr()` 为空。
 - `internal/server/ws_edge_test.go` 覆盖：真实客户端 AUTH 接受与拒绝（拒绝后连接
   关闭）、禁用/未启用路由 404 统一信封、自定义 `ws.path`、非升级 GET 返回 400、
   默认同源与 `allow_all_origins` Origin 策略、`ShutdownStreams` 后新请求/升级
   返回 `503 SHUTTING_DOWN`、`WSServer.Stop` 关闭活跃客户端，以及 `Start`/`Stop`
   生命周期幂等与错误语义。
+- `internal/service/ws_space_test.go` 覆盖：`NewWSSpace` 空名称/nil 认证错误、
+  默认与自定义 `WSSpaceAuth`、`Name`/`MemberCount`/`Register`/`Join`/`Broadcast`
+  错误、`WrapBinary` 对 `nil`/转发/广播的区分，以及两个真实 `wsx/connect` 客户端
+  认证后加入 `lobby` 并互相广播。
+- `internal/server/ws_space_test.go` 覆盖：`WSServer` 创建/注册 Space 的错误路径、
+  `OnAuth` 加入失败错误，以及经 `WSServer` 的两个真实客户端空间广播。
+- `internal/server/ws_transport_test.go` 覆盖：Todo WS 二进制传输（缺失/未注册/
+  畸形消息、protojson 与二进制响应编码、真实连接调用 `CreateTodo`、响应/错误
+  发送失败路径）。
 - 单元测试（竞态检测 + 覆盖率门禁，`make test` 的覆盖率过滤会排除 `example/`）：
 
   ```bash
   go test ./internal/server -run 'TestWS|TestStreamLifecycleFilterExtraPaths' -count=1
+  go test ./internal/service -run TestWSSpace -count=1
   make test
   ```
 
@@ -215,7 +277,7 @@ binary echo: type=100 payload="{\"hello\":\"wsx\"}"
 event echo:  event=echo payload=hello-text
 ```
 
-`echo-server` 支持 `-addr`、`-ws-addr`、`-path`；`echo-client` 支持 `-url`、
+`echo-server` 支持 `-addr`、`-path`；`echo-client` 支持 `-url`、
 `-token`、`-timeout`，默认 `-url ws://127.0.0.1:18080/ws`。示例说明见
 [example/README.md](../example/README.md)，代码位于
 [example/echo-server/main.go](../example/echo-server/main.go) 与
@@ -252,9 +314,9 @@ go run ./example/echo-client -url ws://127.0.0.1:8000/ws -token demo-token
 - 若前面还有反向代理，必须转发 `Upgrade`/`Connection` 头并支持 WebSocket
   升级；代理的读/空闲超时应大于 `ws.idle_timeout` 与心跳周期，避免连接被中间层
   提前断开。
-- 保持 `ws.addr` 为回环临时地址，不要对外暴露；它会绑定完整 wsx HTTP handler，
-  公网/集群 Service 只暴露 Kratos HTTP 端口。TLS 由边缘终止时，浏览器使用
-  `wss://`，代理再转发到 HTTP `/ws`。
+- wsx 以 handler-only 模式运行，不绑定内部监听端口；`ws.addr` 仅用于满足 wsx
+  配置校验（默认回环地址 `127.0.0.1:0`），公网/集群 Service 只暴露 Kratos HTTP
+  端口。TLS 由边缘终止时，浏览器使用 `wss://`，代理再转发到 HTTP `/ws`。
 
 ### 慢消费者
 

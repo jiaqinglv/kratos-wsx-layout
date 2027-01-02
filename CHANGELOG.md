@@ -6,6 +6,14 @@
 
 ### 新增
 
+- 新增 wsx Space 运行时示例（`internal/service/ws_space.go`）：提供
+  `WSSpaceAuth`/`AuthenticatedWSSpaceAuth`、`NewWSSpace`/`NewLobbyWSSpace`
+  与 `WSSpaceLobbyName`（`lobby`）、`WSSpaceBroadcastMessageType`（120），
+  认证成功后自动加入 `lobby` 并广播给空间内其他成员；经 `service.ProviderSet`
+  注入 `NewWSServerWithStore`，同步补充分层检查结论与 Space 接入文档
+  （`docs/ws-api.md`）、单元测试（`internal/service/ws_space_test.go`、
+  `internal/server/ws_space_test.go`），并将手工维护的 WebSocket 契约文件由
+  `todo_ws.pb.go` 更名为 `todo_ws.go`。
 - 新增 `internal/pkg/file` 文件上传下载封装：`Service` 基于 `storage.ObjectStore`
   提供流式上传（大小/Content-Type/扩展名限制、文件名清理、自动或自定义 key
   策略、超限即中止）、下载、元数据、删除、存在性判断与预签名 URL；
@@ -63,6 +71,15 @@
 
 ### 修复
 
+- 修复 wsx Space 运行时状态滞留在 server 层的分层归属问题：将 Space 适配迁至
+  `internal/service/ws_space.go`，由 `service.ProviderSet` 注入
+  `NewWSServerWithStore`，server 仅委托 `Register`/`Join`/`WrapBinary` 且不保存
+  成员逻辑，biz/data 不依赖 wsx；同步更新 `AGENTS.md`/`CLAUDE.md` 分层规范与
+  `internal/service/ws_space_test.go`、`internal/server/ws_space_test.go`。
+- 修复 `internal/job` 层级违规：将 Todo 快照任务注册从 `internal/job/todo.go`
+  迁移至组合根 `cmd/kratos-wsx-layout/jobs.go` 的 `registerTodoJobs`（由
+  `providers.go` 的 `newScheduler` 调用），通用调度器包不再依赖 `internal/biz`，
+  对应测试迁移至 `cmd/kratos-wsx-layout/jobs_test.go`。
 - 修复统一响应模式下生成的 Kratos HTTP 客户端无法反序列化响应、以及错误
   `reason` / `message` 丢失的问题。
 - 修复 `response.EncodeError` 丢失 Kratos 错误 metadata、未识别包装后的重定向
@@ -215,6 +232,10 @@
   保持原有格式。
 - SyncTodos 的 HTTP 契约统一为 WebSocket GET 握手（流式消息通过 WebSocket
   帧传输），并调整流式路由注册顺序，避免被 `/v1/todos/{id}` 遮蔽。
+- 升级 `github.com/jiaqinglv/wsx` 至 v2.3.0 之后的 main 提交（含 v2.3.0 与 gin
+  依赖 CVE 修复）：二进制处理器改用 `SetOnBinaryMessage` 注册，挂载模式改用
+  `adapters/kratos` 的 `MountedServer`/`StartHandlerOnly`，不再绑定 `ws.addr`
+  内部监听端口。
 
 ### 文档
 

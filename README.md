@@ -81,8 +81,8 @@ go test ./...
 - UUIDv7 与雪花 ID 辅助包（`internal/pkg/idgen`），雪花生成器由 data 层持有；
   `internal/pkg/timeutil` 提供常用时间解析、格式化、自然边界与时区转换；
   `internal/pkg/random` 提供指定长度的安全随机字符/数字/字节与整数生成。
-- Cron 调度器（`internal/job/scheduler.go`），基于 `robfig/cron/v3`，
-  并附带示例任务。
+- Cron 调度器（`internal/job/scheduler.go`），基于 `robfig/cron/v3`；
+  通用调度器不依赖业务层，示例任务在 `cmd/kratos-wsx-layout/jobs.go` 注册。
 - OpenTelemetry Tracing，通过 OTLP gRPC 导出（可直接对接 Jaeger，也可替换
   为其他后端）。
 - OpenTelemetry Metrics，通过 Prometheus `/metrics` 暴露。
@@ -183,7 +183,7 @@ go test ./...
   使用标准 Cron（例如 `* * * * *`，启用秒字段时使用六字段表达式）。`@every`、
   `@daily` 等描述符语法会被拒绝。Kratos 应用会随服务一起启动和停止调度器。
   消息队列消费者作为额外的 `transport.Server` 与调度器一起运行。示例任务
-  也在这里。
+  在组合根 `cmd/kratos-wsx-layout/jobs.go` 中通过 `registerTodoJobs` 注册。
 
 ## 项目结构
 
@@ -196,7 +196,7 @@ deploy/k8s/           K8s StatefulSet/Service/Headless Service/ConfigMap 与 kus
 docs/                 包使用文档与设计文档（含 wsx WebSocket 集成文档）
 example/              可运行的 wsx 回显示例（echo-server、echo-client）
 internal/server/      HTTP 与 gRPC 服务构建、wsx WebSocket 装配、文档与内嵌 OpenAPI
-internal/service/     面向传输层的服务方法
+internal/service/     面向传输层的服务方法，以及 wsx Space 运行时适配（ws_space.go）
 internal/biz/         用例、实体、错误、仓库接口与生成的 mock
 internal/data/        仓库实现与存储客户端
 internal/pkg/database/ 数据库封装（dberr、dbutil、sqlcontract、sqlscan、ent、redis、
@@ -205,7 +205,7 @@ internal/pkg/         共享辅助包（errs、consts、configx、logger、pool�
                       idgen、timeutil、random、auth、security、i18n、client、registry、
                       metrics、health、ratelimit、breaker、idempotency、cache、
                       lock、mq、response、crypto、verify、mail、storage、file）
-internal/job/         Cron 调度器与定时后台任务
+internal/job/         通用 Cron 调度器（示例任务在 cmd 组合根注册）
 test/integration/     带构建标签的 HTTP/gRPC 与 testcontainers 测试
 docker-compose.yaml   本地 PostgreSQL/Redis/Jaeger 编排
 openapi.yaml          生成的 OpenAPI 文档
@@ -409,31 +409,41 @@ go run ./example/echo-client -url ws://127.0.0.1:8000/ws -token demo-token
 
 模板通过 `github.com/jiaqinglv/wsx` 提供 WebSocket 服务能力：
 
-- 依赖在 `go.mod` 中以伪版本固定到 wsx v2.2.1 对应提交（wsx 模块路径未带
-  `/v2`，Go 模块校验不接受直接引用 v2 tag；wsx 发布合规版本后可改为正式版本）。
-- `internal/server/ws.go` 将 `ws.Server` 适配为 Kratos `transport.Server`，并通过
-  `wsx/adapters/kratos` 经 `srv.Handle` 将升级入口注册到 Kratos HTTP 的 `ws.path`
+- 依赖在 `go.mod` 中以伪版本固定到 wsx v2.3.0 之后的 main 提交（`971255f`，
+  含 v2.3.0 与 gin 依赖 CVE 修复；wsx 模块路径未带 `/v2`，Go 模块校验不接受
+  直接引用 v2 tag；wsx 发布合规版本后可改为正式版本）。
+- `internal/server/ws.go` 将 `ws.Server` 适配为 Kratos `transport.Server`
+  （经 `wsx/adapters/kratos` 的 `MountedServer`/`StartHandlerOnly` 运行，不绑定
+  内部监听端口），并通过 `srv.Handle` 将升级入口注册到 Kratos HTTP 的 `ws.path`
   （默认 `/ws`）。该路由只经过 HTTP filter 链，不经过 Kratos 一元 service
   middleware（Bearer 鉴权、限流、幂等、超时、追踪/慢日志与统一响应信封）。
   对外监听由 Kratos HTTP 承担；仓库内未配置 TLS，生产 TLS 需在 Ingress/网关
-  终止。`ws.addr` 是 wsx 内部回环监听地址（默认 `127.0.0.1:0`，主机必须为
-  `localhost`/回环 IP；wsx 会在该地址绑定完整 HTTP handler，严禁对外暴露）。
+  终止。`ws.addr` 仅用于满足 wsx 配置校验（默认 `127.0.0.1:0`，主机须为
+  `localhost`/回环 IP；handler-only 模式不会绑定监听）。
 - 认证复用 `auth.Verifier`：客户端发送 wsx AUTH 帧中的 token，按现有 JWT/Session/
   OAuth2 校验器验证，成功后用 `Principal.Subject` 设置 wsx 客户端名；连接存活
   期间不会重新校验令牌过期/撤销。本地 `dev`/`test` 默认 `ws.default_accept_auth:
   true` 方便联调，生产默认拒绝并要求 token；`auth.enabled=true` 时必须为 `false`
   （启动校验拒绝该组合，`NewWSServer` 在 auth 启用时也会忽略该值）。
-- 示例回调 `echoWSBinary` / `echoWSText` 位于 `internal/server/ws.go`，实际项目
-  可替换为业务 handler（空间广播、消息路由等）。
+- 示例回调 `echoWSBinary` / `echoWSText` 位于 `internal/server/ws.go`，二进制
+  处理器通过 `SetOnBinaryMessage` 注册（wsx v2.3.0 起替代公开字段
+  `OnBinaryMessage`），实际项目可替换为业务 handler（空间广播、消息路由等）。
+- 内置 wsx Space 示例：`internal/service/ws_space.go` 的 `WSSpace`（`NewLobbyWSSpace`
+  创建 `lobby`，`WSSpaceAuth` 默认要求已认证）；认证成功后自动加入，二进制消息头
+  120 广播给空间内其他成员。Space 属 WebSocket 运行时状态，由 service 层持有并由
+  Wire 注入 `WSServer`，不会进入 biz/data。详见
+  [WebSocket API 方案](docs/ws-api.md) 与
+  [wsx WebSocket 集成](docs/wsx.md#space-示例lobby)。
 - 停机时 `ShutdownStreams` 使新的 `/ws` 请求/升级返回 503；已建立的 wsx 连接
   由 `WSServer.Stop`/`ws.Server.Stop` 关闭（`streamLifecycleFilter` 只覆盖升级
   请求处理器生命周期）。
 
 完整架构、配置、认证流程、示例与常见问题见
 [wsx WebSocket 集成](docs/wsx.md)；配置项另见
-[`docs/configuration.md`](docs/configuration.md) 的 `ws` 小节，单元测试见
-`internal/server/ws_test.go` 与 `internal/server/ws_edge_test.go`，端到端测试见
-`test/integration/ws_test.go`。
+[`docs/configuration.md`](docs/configuration.md) 的 `ws` 小节。单元测试见
+`internal/server/ws_test.go`、`internal/server/ws_edge_test.go`、
+`internal/server/ws_transport_test.go`、`internal/server/ws_space_test.go` 与
+`internal/service/ws_space_test.go`，端到端测试见 `test/integration/ws_test.go`。
 
 ## 本地编排与部署
 

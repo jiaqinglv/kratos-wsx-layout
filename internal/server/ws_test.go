@@ -78,8 +78,8 @@ func TestWSServerDefaults(t *testing.T) {
 	if err := wsSrv.Start(ctx); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
-	if wsSrv.Addr() == "" {
-		t.Fatal("Addr() empty after Start()")
+	if wsSrv.Addr() != "" {
+		t.Fatalf("Addr() = %q after Start(), want empty in handler-only mode", wsSrv.Addr())
 	}
 	if err := wsSrv.Stop(ctx); err != nil {
 		t.Fatalf("Stop() error = %v", err)
@@ -167,8 +167,8 @@ func TestWSServerRouteAndEcho(t *testing.T) {
 	if err := wsSrv.Start(ctx); err != nil {
 		t.Fatalf("WSServer.Start() error = %v", err)
 	}
-	if wsSrv.Addr() == "" {
-		t.Fatal("WSServer.Addr() empty after Start()")
+	if wsSrv.Addr() != "" {
+		t.Fatalf("WSServer.Addr() = %q after Start(), want empty in handler-only mode", wsSrv.Addr())
 	}
 
 	httpSrv := NewHTTPServerWithStore(

@@ -3,10 +3,10 @@
 package todo
 
 import (
+	"kratos-wsx-layout/internal/data/ent/predicate"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
-	"kratos-wsx-layout/internal/data/ent/predicate"
 	"github.com/google/uuid"
 )
 

@@ -83,16 +83,6 @@ func TestNewSchedulerOptions(t *testing.T) {
 	}
 }
 
-func TestRegisterTodoJobs(t *testing.T) {
-	s, err := NewScheduler(SchedulerOptions{Logger: discardLogger()})
-	if err != nil {
-		t.Fatalf("NewScheduler() error = %v", err)
-	}
-	if err := RegisterTodoJobs(s, nil, nil, discardLogger()); err != nil {
-		t.Fatalf("RegisterTodoJobs() error = %v", err)
-	}
-}
-
 func TestSlogAdapter(t *testing.T) {
 	a := &slogAdapter{logger: discardLogger()}
 	a.Info("cron info", "key", "value")

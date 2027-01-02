@@ -10,7 +10,7 @@
 
 当前实现整体遵循 `AGENTS.md` 的分层规则：
 
-- `service` 只导入 `api/todo/v1`（DTO）、`internal/biz`（DO）和 AIP/validation 工具，不导入 `data`；`convertTodo` / `convertTodoReply` / `convertTodoStatus` 在 service 内完成 DTO↔DO 转换（`internal/service/todo.go:319-369`）。
+- `service` 主要导入 `api/todo/v1`（DTO）、`internal/biz`（DO）和 AIP/validation 工具，不导入 `data`；唯一额外依赖是 `internal/service/ws_space.go` 导入 `wsx` 承载 WebSocket Space 运行时状态（仍禁止 PO 与存储客户端）；`convertTodo` / `convertTodoReply` / `convertTodoStatus` 在 service 内完成 DTO↔DO 转换（`internal/service/todo.go:319-369`）。
 - `biz` 仅因 `ErrorReason` 枚举导入 `api/todo/v1`（`internal/biz/todo.go:8,34-45`），拥有 DO、用例、仓库接口、领域错误和过滤/排序类型；不依赖 `service`、`data` 或 Ent。
 - `data` 导入 `biz` 实现 `biz.TodoRepo`，使用 `internal/data/ent` 的生成 Ent 客户端和 `internal/data/ent/predicate`；`NewTodoRepo` 返回 `biz.TodoRepo` 接口（`internal/data/todo.go:95-102`）。
 - `cmd/kratos-wsx-layout` 通过 Wire 装配 `data.NewData` → `data.NewTodoRepo` → `biz.NewTodoUsecase` → `service.NewTodoService`（`cmd/kratos-wsx-layout/wire_gen.go:27-35`）。`data.ProviderSet` 只暴露 `NewData` 与 `NewTodoRepo`（`internal/data/data.go:30-36`）。
@@ -200,7 +200,7 @@
 
 - 类型：可替换性 / 运行可靠性
 - 证据：`NewData` 显式写死 `ConnectTimeoutS: 0`、`QueryTimeoutS: 0`（`internal/data/data.go:101-112`）；启动探测用固定 2s 且失败只记 Warn（`internal/data/data.go:177-187`）；生成的 Ent 客户端直接使用 `wrapper.DataBase`（`internal/data/data.go:126-143`），而 `entdb` 的 `withQueryTimeout` 只作用于受管 `QuerySql`/`ExecSql`/`SelectByPage`/`TransactionContext` 路径（`internal/pkg/database/ent/db.go:588-653,797-810`），不会自动作用于生成 Ent 查询；非 Context 的 `Data.Database().QuerySql/ExecSql/SelectByPage` 使用 `context.Background()`（`internal/pkg/database/ent/db.go:653-655,685-687,731-733,751-753`）。`WithTx` 也从 `driver.Tx(ctx)`/`d.db.Tx(ctx)` 直接开始事务（`internal/data/data.go:327-350`），不经过 `entdb` 的超时包装。
-- 影响：HTTP/gRPC 一元请求由中间件超时保护，但后台 `internal/job`（`internal/job/todo.go` 使用 `uc.ListTodos`）、流式接口或直接调用受管 SQL 的代码可能没有查询级 deadline 时无限等待；配置中的连接池有配置，但查询超时/事务超时没有配置入口；`entdb` 文档与 `ConnectConfig` 的查询超时能力在 `internal/data` 默认装配下形同未启用。
+- 影响：HTTP/gRPC 一元请求由中间件超时保护，但后台定时任务（`cmd/kratos-wsx-layout/jobs.go` 的 `todo-snapshot` 任务使用 `uc.ListTodos`）、流式接口或直接调用受管 SQL 的代码可能没有查询级 deadline 时无限等待；配置中的连接池有配置，但查询超时/事务超时没有配置入口；`entdb` 文档与 `ConnectConfig` 的查询超时能力在 `internal/data` 默认装配下形同未启用。
 - 建议：在 `conf.Data_Database` 中评估增加查询/连接超时配置（遵守 proto Duration 秒后缀约定），并明确超时作用域：Ent 查询通过调用方 ctx/中间件控制，受管 SQL/事务由 wrapper 派生；对无 ctx 的便捷 API 在 data 内至少加默认超时或禁止在请求路径使用。若暂不增加配置，应在 `docs/configuration.md` 与 `internal/data/README.md` 明确“查询超时由调用方 ctx 决定，`internal/data` 显式关闭 wrapper 超时”。
 
 ### D-11 中 — 已新增真实分层契约测试，但测试 fake 仍复制生产语义、跨驱动覆盖不完整（部分修复）
@@ -326,7 +326,7 @@
 - `internal/data/ent/schema/todo.go`、`internal/data/ent/schema/mixin.go`、`internal/data/ent/generate.go`
 - `internal/service/todo.go`、`internal/service/filter.go`、`internal/service/service.go`
 - `internal/conf/database.go`、`internal/conf/validate.go`、`internal/conf/conf.proto`
-- `cmd/kratos-wsx-layout/providers.go`、`cmd/kratos-wsx-layout/wire.go`、`cmd/kratos-wsx-layout/wire_gen.go`
+- `cmd/kratos-wsx-layout/providers.go`、`cmd/kratos-wsx-layout/jobs.go`、`cmd/kratos-wsx-layout/wire.go`、`cmd/kratos-wsx-layout/wire_gen.go`
 
 基础设施：
 - `internal/pkg/errs/errs.go`

@@ -22,25 +22,39 @@ import (
 )
 
 // WSServer 封装 wsx Server 的生命周期与 Kratos HTTP 升级路由。
-// 对外监听由 Kratos HTTP 承担（TLS 通常由前置 Ingress/网关终止）；wsx 自身
-// 绑定回环地址（默认 127.0.0.1:0）用于生命周期管理，严禁对外暴露该端口。
+// 对外监听由 Kratos HTTP 承担（TLS 通常由前置 Ingress/网关终止）；wsx 通过
+// MountedServer/StartHandlerOnly 运行，不绑定内部监听端口。
 type WSServer struct {
-	server *ws.Server
-	path   string
+	server  *ws.Server
+	mounted *kratosadapter.MountedServer
+	space   *service.WSSpace // service 层注入的 Space 运行时适配器
+	path    string
 }
 
-// NewWSServer 根据配置创建 wsx Server。未启用时返回空壳对象，Start/Stop 为空操作。
-// 未注入 Todo 服务时二进制消息使用示例回显回调。
+// wsServerOptions 汇总 WSServer 构造依赖，便于测试注入错误路径。
+type wsServerOptions struct {
+	newSpace func() (*service.WSSpace, error)
+}
+
+// defaultWSServerOptions 默认通过 service.NewLobbyWSSpace 创建 Lobby Space。
+func defaultWSServerOptions() wsServerOptions {
+	return wsServerOptions{newSpace: service.NewLobbyWSSpace}
+}
+
+// NewWSServer 根据配置创建 wsx Server，并自动创建 Lobby Space。未启用时返回
+// 空壳对象，Start/Stop 为空操作；未注入 Todo 服务时二进制消息使用示例回显回调。
 func NewWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier) (*WSServer, error) {
-	return newWSServer(bc, logger, verifier, nil)
+	return newWSServerWithOptions(bc, logger, verifier, nil, nil, defaultWSServerOptions())
 }
 
-// NewWSServerWithStore 创建 wsx Server，并在 registerWsBiary 中注册 Todo 二进制消息。
-func NewWSServerWithStore(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService) (*WSServer, error) {
-	return newWSServer(bc, logger, verifier, todo)
+// NewWSServerWithStore 创建 wsx Server，并注入 Todo 服务与 Lobby Space。
+func NewWSServerWithStore(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService, space *service.WSSpace) (*WSServer, error) {
+	return newWSServerWithOptions(bc, logger, verifier, todo, space, defaultWSServerOptions())
 }
 
-func newWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService) (*WSServer, error) {
+// newWSServerWithOptions 是 WSServer 的统一构造入口；space 非 nil 时直接复用
+// 注入实例，否则通过 opts.newSpace 创建默认 Space。
+func newWSServerWithOptions(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier, todo *service.TodoService, space *service.WSSpace, opts wsServerOptions) (*WSServer, error) {
 	cfg := bc.GetWs()
 	if !cfg.GetEnabled() {
 		return &WSServer{}, nil
@@ -58,6 +72,13 @@ func newWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
+	if space == nil {
+		var err error
+		space, err = opts.newSpace()
+		if err != nil {
+			return nil, fmt.Errorf("ws: create space: %w", err)
+		}
+	}
 	wsCfg := &ws.WSConfig{
 		Addr:                 addr,
 		ProtocolVersion:      cfg.GetProtocolVersion(),
@@ -74,8 +95,14 @@ func newWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 		DefaultAcceptAuth:    defaultAccept,
 	}
 	srv, err := ws.NewServer(context.Background(), wsCfg, logger, func(s *ws.Server) {
-		s.OnAuth = newWSAuthHandler(defaultAccept, verifier)
-		s.OnBinaryMessage = registerWsBiary(todo, cfg.GetProtocolVersion())
+		authHandler := newWSAuthHandler(defaultAccept, verifier)
+		s.OnAuth = func(c *ws.Client, authData *[]byte) error {
+			if err := authHandler(c, authData); err != nil {
+				return err
+			}
+			return space.Join(c)
+		}
+		s.SetOnBinaryMessage(space.WrapBinary(registerWsBiary(todo, cfg.GetProtocolVersion())))
 		s.OnTextMessage = echoWSText
 		s.OnClosed = func(c *ws.Client) error {
 			logger.Info("ws client closed", slog.Int64("client_id", c.ID))
@@ -88,7 +115,10 @@ func newWSServer(bc *conf.Bootstrap, logger *slog.Logger, verifier auth.Verifier
 	if err != nil {
 		return nil, fmt.Errorf("ws: create server: %w", err)
 	}
-	return &WSServer{server: srv, path: path}, nil
+	if err := space.Register(srv); err != nil {
+		return nil, fmt.Errorf("ws: register space: %w", err)
+	}
+	return &WSServer{server: srv, mounted: kratosadapter.NewMountedServer(srv), space: space, path: path}, nil
 }
 
 // Enabled 报告是否启用了 wsx Server。
@@ -104,7 +134,7 @@ func (w *WSServer) Path() string {
 	return w.path
 }
 
-// Addr 返回 wsx 内部监听地址；未启用时返回空字符串。
+// Addr 返回 wsx 实际监听地址；handler-only 模式不绑定监听，始终返回空字符串。
 func (w *WSServer) Addr() string {
 	if !w.Enabled() {
 		return ""
@@ -112,12 +142,12 @@ func (w *WSServer) Addr() string {
 	return w.server.Addr()
 }
 
-// Start 启动 wsx 生命周期；实现 Kratos transport.Server。
+// Start 启动 wsx 生命周期（StartHandlerOnly，不绑定监听）；实现 Kratos transport.Server。
 func (w *WSServer) Start(ctx context.Context) error {
 	if !w.Enabled() {
 		return nil
 	}
-	return w.server.Start(ctx)
+	return w.mounted.Start(ctx)
 }
 
 // Stop 停止 wsx 服务并关闭客户端连接；实现 Kratos transport.Server。
@@ -125,7 +155,7 @@ func (w *WSServer) Stop(ctx context.Context) error {
 	if !w.Enabled() {
 		return nil
 	}
-	return w.server.Stop(ctx)
+	return w.mounted.Stop(ctx)
 }
 
 // register 将升级入口注册到 Kratos HTTP Server；未启用时跳过。
@@ -187,6 +217,7 @@ type wsBinaryRegistrar struct {
 	handlers map[uint32]v1.WsBinaryHandler
 }
 
+// RegisterWsBinary 保存消息头对应的二进制处理函数。
 func (r *wsBinaryRegistrar) RegisterWsBinary(messageType uint32, handler v1.WsBinaryHandler) {
 	if r.handlers == nil {
 		r.handlers = make(map[uint32]v1.WsBinaryHandler)

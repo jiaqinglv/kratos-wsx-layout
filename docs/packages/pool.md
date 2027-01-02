@@ -187,9 +187,9 @@ p.Tune(200)
 （`internal/conf/validate.go`）会拒绝 `size < -1` 以及 `size=-1` 与
 `pre_alloc=true` 的组合。
 
-### `internal/job/todo.go` 中的任务池用法
+### `cmd/kratos-wsx-layout/jobs.go` 中的任务池用法
 
-`RegisterTodoJobs` 注册每分钟执行的 `todo-snapshot` 任务；任务体内通过
+`registerTodoJobs` 注册每分钟执行的 `todo-snapshot` 任务；任务体内通过
 `p.Run(ctx, func(ctx context.Context) error { ... })` 把实际快照工作放入有界
 线程池阻塞执行：
 
@@ -198,7 +198,7 @@ p.Tune(200)
 - 任务内调用 `uc.ListTodos(ctx, biz.ListLimit(100))`；失败时记录
   `todo snapshot failed` 错误日志并返回错误，交由调度器重试与指标统计。
 - 成功时记录 `todo snapshot` 信息日志并返回 `nil`。
-- `RegisterTodoJobs` 本身只做注册，不校验 `p` / `uc` 是否为 `nil`；运行时
+- `registerTodoJobs` 本身只做注册，不校验 `p` / `uc` 是否为 `nil`；运行时
   若任务被触发而依赖为空会发生空指针访问，调用方需保证注入完整。
 
 ## 限制与注意事项

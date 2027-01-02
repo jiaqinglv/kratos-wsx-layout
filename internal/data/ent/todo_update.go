@@ -6,13 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"kratos-wsx-layout/internal/data/ent/predicate"
+	"kratos-wsx-layout/internal/data/ent/todo"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"kratos-wsx-layout/internal/data/ent/predicate"
-	"kratos-wsx-layout/internal/data/ent/todo"
 )
 
 // TodoUpdate is the builder for updating Todo entities.

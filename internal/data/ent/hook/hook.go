@@ -5,7 +5,6 @@ package hook
 import (
 	"context"
 	"fmt"
-
 	"kratos-wsx-layout/internal/data/ent"
 )
 

@@ -231,13 +231,13 @@ mq:
   retry_backoff: 0.2s
   # 超过重试次数后投递的死信主题
   dead_letter_topic: dead-letter
-# wsx WebSocket 服务；升级路由挂载在 Kratos HTTP 上，addr 仅用于 wsx 内部生命周期监听
+# wsx WebSocket 服务；升级路由挂载在 Kratos HTTP 上，wsx 以 handler-only 模式运行
 ws:
   # 是否启用 wsx WebSocket 服务
   enabled: ${WS_ENABLED:true}
   # Kratos HTTP 上的 WebSocket 升级路径
   path: /ws
-  # wsx 内部生命周期监听地址（仅回环临时端口，不对外提供服务）
+  # ws.addr 仅用于满足 wsx 配置校验（handler-only 不绑定监听），保持回环地址
   addr: 127.0.0.1:0
   # 协议版本：auto（默认，优先 v2 兼容 v1）、v1 或 v2
   protocol_version: auto
